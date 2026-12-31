@@ -1,0 +1,70 @@
+Third-party notices for Rufa Coder
+
+Rufa Coder itself is under the Rufa Coder License (see LICENSE). It contains the
+software and data below, made by others. Each part stays under its own licence.
+
+
+OpenCode
+
+Rufa Coder contains code from OpenCode, version 2.7.0, which Rufa Labs has
+changed. Rufa Labs is not affiliated with or endorsed by the OpenCode project.
+
+  https://github.com/anomalyco/opencode
+
+MIT License
+
+Copyright (c) 2025 opencode
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+Other software and data that is not a package
+
+  The MIT License above, with the copyright line given here, also covers:
+
+  ripgrep, included in the program (also available under the Unlicense)
+    https://github.com/BurntSushi/ripgrep
+    Copyright (c) 2015 Andrew Gallant
+
+  @opencode/pty, a helper program for terminals, included in the program
+    Copyright (c) 2026 James Long
+
+  Bun, the runtime in the program
+    https://github.com/oven-sh/bun
+    Copyright (c) Oven and its contributors
+    Bun contains JavaScriptCore and other parts of WebKit, which are under the
+    GNU Lesser General Public License, version 2 or 2.1, and further libraries.
+    Bun lists them, and says how to build Bun with a changed WebKit:
+    https://bun.sh/docs/project/license
+    The text of the GNU Lesser General Public License, version 2.1, is in this
+    file, in the entry for @opentui/core.
+
+  models.dev, the list of models
+    https://models.dev
+    Copyright (c) 2025 models.dev
+
+  QR Code generator library by Project Nayuki, the model for our QR encoder
+    https://www.nayuki.io/page/qr-code-generator-library
+    Copyright (c) Project Nayuki
+
+
+Packages
+
+The packages below are included with these licences. Packages with the same text
+share one entry.

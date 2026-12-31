@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json.schemastore.org/package.json",
+  "name": "@rufa-coder/server",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "license": "SEE LICENSE IN LICENSE",
+  "exports": {
+    "./*": "./src/*.ts"
+  },
+  "scripts": {
+    "test": "bun run ../core/script/test.ts",
+    "typecheck": "bun check --no-script -b",
+    "typecheck:tsc": "tsc -b"
+  },
+  "dependencies": {
+    "@effect/platform-node": "catalog:",
+    "@effect/platform-node-shared": "catalog:",
+    "@rufa-coder/core": "workspace:*",
+    "@rufa-coder/protocol": "workspace:*",
+    "@rufa-coder/schema": "workspace:*",
+    "@rufa-coder/simulation": "workspace:*",
+    "@rufa-coder/util": "workspace:*",
+    "effect": "catalog:"
+  },
+  "devDependencies": {
+    "@opencode/pty": "0.6.1",
+    "@rufa-coder/client": "workspace:*",
+    "@rufa-coder/plugin": "workspace:*",
+    "@tsconfig/bun": "catalog:",
+    "@types/bun": "catalog:",
+    "@typescript/native": "catalog:",
+    "fast-check": "catalog:"
+  }
+}

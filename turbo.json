@@ -1,0 +1,45 @@
+{
+  "$schema": "https://v2-8-13.turborepo.dev/schema.json",
+  "globalDependencies": ["patches/**", "bunfig.toml", ".npmrc", ".github/workflows/ci.yml", "package.json"],
+  "globalEnv": ["CI"],
+  "globalPassThroughEnv": ["CI"],
+  "tasks": {
+    // `transit` folds every workspace dependency into the hash, so a change in a dependency re-checks its dependents
+    // instead of replaying their cached result. Local `typecheck` runs `bun check`, which reads dependency sources
+    // directly and needs no build order.
+    "typecheck": {
+      "dependsOn": ["transit"]
+    },
+    // CI checks types with the official TypeScript compiler. tsc -b writes core's declarations for the packages that
+    // reference it, so those packages also wait for core. Package entries replace the generic one, so they repeat
+    // `transit`.
+    "typecheck:tsc": {
+      "dependsOn": ["transit"]
+    },
+    "@rufa-coder/cli#typecheck:tsc": {
+      "dependsOn": ["transit", "@rufa-coder/core#typecheck:tsc"]
+    },
+    "@rufa-coder/server#typecheck:tsc": {
+      "dependsOn": ["transit", "@rufa-coder/core#typecheck:tsc"]
+    },
+    "@rufa-coder/simulation#typecheck:tsc": {
+      "dependsOn": ["transit", "@rufa-coder/core#typecheck:tsc"]
+    },
+    "@rufa-coder/tui#typecheck:tsc": {
+      "dependsOn": ["transit", "@rufa-coder/core#typecheck:tsc"]
+    },
+    "build": {
+      "dependsOn": ["transit"],
+      "outputs": ["dist/**"]
+    },
+    // `transit` runs nothing: it folds every workspace dependency into the hash.
+    "transit": {
+      "dependsOn": ["^transit"]
+    },
+    // Every package with a test script runs here, so a new suite cannot be left out of CI.
+    "test": {
+      "dependsOn": ["transit"],
+      "outputs": []
+    }
+  }
+}

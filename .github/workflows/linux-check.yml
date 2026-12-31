@@ -1,0 +1,38 @@
+# What a customer does with the built Linux program, on a real x64 computer: install, log in, chat, edit, refuse a command,
+# update, log out, uninstall (rufa/test/journey.ts). Started by hand only. It has no secrets, may only read this
+# repository, and talks to stand-ins on its own machine instead of our website and model.
+name: linux check
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  journey:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The exact version in package.json's `packageManager`.
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+          no-cache: true
+      - run: bun install --frozen-lockfile
+      # Builds in a neutral folder and stops when the file holds a folder, a name or a key of the machine.
+      - run: sh rufa/release.sh linux-x64
+      - name: On this computer
+        run: bun rufa/test/journey.ts dist/release linux-x64
+      - name: In clean Debian, Ubuntu and Fedora
+        run: sh rufa/test/linux.sh linux-x64 debian:12-slim ubuntu:24.04 fedora:43
+      - name: The program's own tests with the built file
+        working-directory: rufa
+        run: bun test test/smoke.test.ts test/execute-off.test.ts test/first.test.ts test/webpage.test.ts test/login.test.ts

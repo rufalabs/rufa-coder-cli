@@ -1,0 +1,92 @@
+import { expect, test } from "bun:test"
+import { existsSync } from "fs"
+import fs from "fs/promises"
+import path from "path"
+import { Effect } from "effect"
+import { EditBackup } from "@rufa-coder/core/edit-backup"
+import { localID } from "@rufa-coder/schema/environment"
+import { AbsolutePath } from "@rufa-coder/core/schema"
+import { SessionMessage } from "@rufa-coder/core/session/message"
+import { SessionSchema } from "@rufa-coder/core/session/schema"
+import { Global } from "@rufa-coder/util/global"
+import { tmpdir } from "./fixture/tmpdir"
+
+const copies = (sessionID: string) => path.join(Global.Path.data, "edits", sessionID)
+const place = (file: string) => ({ absolute: AbsolutePath.make(file), environment: { id: localID } })
+const step = () => ({ sessionID: SessionSchema.ID.create(), messageID: SessionMessage.ID.create() })
+const change = (owner: ReturnType<typeof step> | undefined, file: string, content: string) =>
+  Effect.runPromise(
+    EditBackup.keep([place(file)])(Effect.promise(() => fs.writeFile(file, content))).pipe(
+      Effect.provideService(EditBackup.Step, owner),
+    ),
+  )
+const undo = (owner: ReturnType<typeof step>) =>
+  Effect.runPromise(
+    EditBackup.undo({
+      sessionID: owner.sessionID,
+      messages: new Set([owner.messageID]),
+      subagents: { sessions: [], since: 0 },
+      open: false,
+    }),
+  )
+
+test("keeps nothing outside a step, for an unchanged file, or for a failed change", async () => {
+  await using tmp = await tmpdir()
+  const file = path.join(tmp.path, "a.txt")
+  await fs.writeFile(file, "a")
+  await change(undefined, file, "b")
+  const owner = step()
+  await change(owner, file, "b")
+  await Effect.runPromise(
+    EditBackup.keep([place(file)])(Effect.fail("refused")).pipe(
+      Effect.provideService(EditBackup.Step, owner),
+      Effect.ignore,
+    ),
+  )
+  expect(existsSync(copies(owner.sessionID))).toBe(false)
+})
+
+test("refuses to write over newer work, before it writes anything", async () => {
+  await using tmp = await tmpdir()
+  const [first, second] = [path.join(tmp.path, "a.txt"), path.join(tmp.path, "b.txt")]
+  await Promise.all([fs.writeFile(first, "a"), fs.writeFile(second, "a")])
+  const owner = step()
+  await change(owner, first, "b")
+  await change(owner, second, "b")
+  await fs.writeFile(second, "c")
+  expect(await undo(owner).catch((error) => error)).toEqual(new EditBackup.Conflict({ files: [second] }))
+  expect(await fs.readFile(first, "utf8")).toBe("b")
+  expect(await fs.readFile(second, "utf8")).toBe("c")
+  await fs.writeFile(second, "b")
+  expect(await undo(owner)).toEqual({ restored: [first, second], kept: [] })
+  expect(await fs.readFile(second, "utf8")).toBe("a")
+})
+
+test("a change still happens when no copy can be kept", async () => {
+  await using tmp = await tmpdir()
+  const file = path.join(tmp.path, "a.txt")
+  await fs.writeFile(file, "a")
+  const owner = step()
+  await fs.mkdir(path.dirname(copies(owner.sessionID)), { recursive: true })
+  await fs.writeFile(copies(owner.sessionID), "in the way")
+  await change(owner, file, "b")
+  expect(await fs.readFile(file, "utf8")).toBe("b")
+  await fs.rm(copies(owner.sessionID))
+})
+
+test("copies go away 30 days after the last change", async () => {
+  await using tmp = await tmpdir()
+  const [old, recent] = [step(), step()]
+  for (const owner of [old, recent]) await change(owner, path.join(tmp.path, `${owner.sessionID}.txt`), "new")
+  const month = new Date(Date.now() - 31 * 24 * 60 * 60 * 1000)
+  await fs.utimes(path.join(copies(old.sessionID), "log.jsonl"), month, month)
+  const broken = copies(SessionSchema.ID.create())
+  await fs.mkdir(broken)
+  await fs.utimes(broken, month, month)
+  await Effect.runPromise(EditBackup.prune)
+  expect(existsSync(broken)).toBe(false)
+  expect(existsSync(copies(old.sessionID))).toBe(false)
+  expect(existsSync(copies(recent.sessionID))).toBe(true)
+  await Effect.runPromise(EditBackup.remove(recent.sessionID))
+  expect(existsSync(copies(recent.sessionID))).toBe(false)
+})

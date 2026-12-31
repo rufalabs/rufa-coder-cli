@@ -1,0 +1,36 @@
+export * as IdentityPlugin from "./identity.js"
+
+import { SystemPart } from "@rufa-coder/ai/effect"
+import { define } from "@rufa-coder/plugin/effect/plugin"
+import type { SessionHooks } from "@rufa-coder/plugin/effect/session"
+import { Model } from "@rufa-coder/schema/model"
+import { Provider } from "@rufa-coder/schema/provider"
+import { Rufa } from "@rufa-coder/util/rufa"
+import { Effect } from "effect"
+import { OptimizePlugin } from "./optimize.js"
+
+export function identity(model: { readonly name: string; readonly ref: Model.Ref }) {
+  if (model.ref.providerID === Rufa.providerID) return Rufa.identity(model.ref.id)
+  return [
+    "# Your Model",
+    `- Name: ${model.name}`,
+    `- Provider ID: ${model.ref.providerID}`,
+    `- Model ID: ${model.ref.id}`,
+  ].join("\n")
+}
+
+export const Plugin = define({
+  id: "rufa-coder.prompt.identity",
+  effect: Effect.fn("IdentityPlugin")(function* (ctx) {
+    const hook = (event: SessionHooks["context"]) =>
+      Effect.gen(function* () {
+        // Claude Code writes its own model identity, and changing the system prompt restarts it instead of switching models in place.
+        if (event.model.providerID === Provider.ID.claudeAgent) return
+        const model = yield* OptimizePlugin.resolveModel(ctx, event)
+        event.system.splice(1, 0, SystemPart.make(identity({ name: model.name, ref: event.model })))
+      }).pipe(Effect.catch(() => Effect.void))
+    yield* ctx.session.hook("context", hook)
+    yield* ctx.session.hook("compaction", hook)
+    yield* ctx.session.hook("generate", hook)
+  }),
+})

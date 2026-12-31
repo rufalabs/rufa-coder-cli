@@ -1,0 +1,32 @@
+#!/bin/sh
+# For people who got Rufa Coder with git:
+#
+#   git clone https://github.com/rufalabs/rufa-coder-cli.git && cd rufa-coder-cli && ./install
+#
+#   ./install                 downloads the finished program, checks its SHA-256 and installs it as `rufa`; again to update
+#   ./install --uninstall     removes the program; settings and sessions stay
+#   ./install --from-source   builds the program from these files instead (needs Bun, https://bun.sh)
+#
+# It is the same installer as `curl -fsSL https://rufalabs.ai/install.sh | sh`, so both ways end with the same program.
+set -eu
+root=$(cd "$(dirname "$0")" && pwd -P)
+
+if [ "${1:-}" != --from-source ]; then
+  exec sh "$root/scripts/install.sh" "$@"
+fi
+
+wanted=$(sed -n 's/.*"packageManager": "bun@\([^"]*\)".*/\1/p' "$root/package.json")
+if ! command -v bun >/dev/null 2>&1; then
+  echo "Building from source needs Bun $wanted: https://bun.sh. Without it, run ./install and get the finished program." >&2
+  exit 1
+fi
+cd "$root"
+bun install --frozen-lockfile
+bun run rufa/build.ts
+bun run rufa/pack.ts
+version=$(cat rufa/VERSION)
+target=$(bun -e 'console.log(`${process.platform}-${process.arch}`)')
+RUFA_CODER_FILE=$root/dist/release/rufa-coder-$version-$target.tar.gz
+RUFA_CODER_SHA256=$(bun -e 'console.log(new Bun.CryptoHasher("sha256").update(await Bun.file(process.argv[1]).arrayBuffer()).digest("hex"))' "$RUFA_CODER_FILE")
+export RUFA_CODER_FILE RUFA_CODER_SHA256
+exec sh "$root/scripts/install.sh"

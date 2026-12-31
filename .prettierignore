@@ -1,0 +1,4 @@
+packages/client/src/promise/generated/
+packages/client/src/effect/generated/
+packages/core/src/provider-packages.generated.ts
+packages/core/src/plugin/skill/rufa-coder/

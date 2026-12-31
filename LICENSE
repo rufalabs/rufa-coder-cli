@@ -1,0 +1,67 @@
+Rufa Coder License
+Version 1.0, 31 December 2026
+
+Copyright (c) 2026 Rufa Labs. All rights reserved.
+
+"Rufa Coder" means the program `rufa`, its source files in this repository, its
+documentation and its installer. "You" means the person or organisation that
+uses it.
+
+1. What you may do
+
+   You may download, install and run Rufa Coder, free of charge, on as many
+   computers as you like, for private and for business use, to work with Rufa's
+   services under your own Rufa account. You may read the source files. You may
+   make the copies that this needs, including backup copies.
+
+   What you make with Rufa Coder is yours. This licence claims no rights in it.
+
+2. What you may not do
+
+   Without written permission from Rufa Labs you may not:
+
+   a) change Rufa Coder or make other works from it;
+   b) copy it, or parts of it, into other products or services;
+   c) sell, rent, lend, sublicense, publish or pass it on, changed or unchanged;
+   d) remove or change its copyright, licence or trademark notices;
+   e) use the names or logos "Rufa", "Rufa Coder" or "Rufa Labs" for your own
+      products.
+
+   Your own settings, plugins, commands, agents and skills for Rufa Coder are
+   not changes to it.
+
+3. Parts made by others
+
+   Rufa Coder contains open-source software made by others. The file
+   THIRD_PARTY_NOTICES lists it with its copyright notices and licence texts;
+   `rufa licenses` prints the same. Those parts stay under their own licences.
+   Nothing in this licence limits a right that you have under them. In
+   particular, you may change the parts that are under the GNU Lesser General
+   Public License for your own use, and you may take Rufa Coder apart as far as
+   you need to find errors in such changes.
+
+4. Your account and Rufa's services
+
+   This licence covers the program. Rufa's services, such as the model behind
+   it, have their own terms: https://rufalabs.ai.
+
+5. No warranty
+
+   Rufa Coder works with a language model. It can make mistakes, and it can
+   change and delete files and run commands. Look at what it asks you to allow,
+   and keep backups of your work.
+
+   Rufa Coder is provided "as is", without warranty of any kind, express or
+   implied, including the warranties of merchantability, fitness for a
+   particular purpose and non-infringement. As far as the law allows, Rufa Labs
+   is not liable for any damage from the use of Rufa Coder, or from not being
+   able to use it. This does not limit liability that the law does not allow to
+   be limited, such as for intent or gross negligence, nor rights that the law
+   gives you as a consumer.
+
+6. End
+
+   These rights end if you break this licence and do not put it right within 30
+   days after you learn of it. Sections 2, 3 and 5 stay in force.
+
+Questions, or a use that this licence does not allow: hello@rufalabs.ai

@@ -1,0 +1,12 @@
+# Windows core.autocrlf breaks byte-for-byte comparisons of generated files.
+* text=auto eol=lf
+
+packages/core/migration/**/snapshot.json linguist-generated
+packages/core/src/database/migration.gen.ts linguist-generated
+packages/core/src/models-dev/snapshot.txt linguist-generated
+packages/core/src/database/schema.gen.ts linguist-generated
+packages/protocol/openapi.json linguist-generated
+packages/client/src/promise/generated/** linguist-generated
+packages/client/src/effect/generated/** linguist-generated
+packages/client/src/effect/api/** linguist-generated
+packages/core/test/fixtures/pdf/*.pdf binary

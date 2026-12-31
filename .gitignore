@@ -1,0 +1,16 @@
+node_modules
+dist
+.turbo
+.cache
+.rufa-toolchain
+*.bun-build
+tsconfig.tsbuildinfo
+.env
+.env.*
+.DS_Store
+.idea
+.vscode
+*~
+tmp
+logs/
+/rufa-coder.json

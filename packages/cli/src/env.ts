@@ -1,0 +1,25 @@
+import { Rufa } from "@rufa-coder/util/rufa"
+import { Config } from "effect"
+
+// Every environment variable the CLI reads, in one place. Consumers yield
+// these instead of touching process.env so the full surface stays visible,
+// typed, and redacted where secret.
+
+// The rufa-coder server password: sent by clients connecting to an explicit
+// --server, and adopted by a manually run or standalone server. The legacy
+// name is still honored.
+export const password = Config.Redacted("RUFA_CODER_PASSWORD").pipe(
+  Config.orElse(() => Config.Redacted("RUFA_CODER_SERVER_PASSWORD")),
+  Config.withDefault(undefined),
+)
+
+export function session() {
+  return Object.fromEntries(
+    Object.entries(Rufa.toolEnvironment(process.env)).filter(
+      (entry): entry is [string, string] =>
+        entry[1] !== undefined && entry[0] !== "RUFA_CODER_PASSWORD" && entry[0] !== "RUFA_CODER_SERVER_PASSWORD",
+    ),
+  )
+}
+
+export * as Env from "./env"

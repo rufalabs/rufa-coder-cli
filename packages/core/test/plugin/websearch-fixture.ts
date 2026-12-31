@@ -1,0 +1,65 @@
+import { Effect, Layer } from "effect"
+import { HttpClient, HttpClientResponse } from "effect/http"
+import { AppNodeBuilder } from "@rufa-coder/core/effect/app-node-builder"
+import { LayerNode } from "@rufa-coder/util/effect/layer-node"
+import { Credential } from "@rufa-coder/core/credential"
+import { Config } from "@rufa-coder/core/config"
+import { Bus } from "@rufa-coder/core/bus"
+import { Form } from "@rufa-coder/core/form"
+import { Integration } from "@rufa-coder/core/integration"
+import { WebSearch } from "@rufa-coder/core/websearch"
+import { testEffect } from "../lib/effect"
+
+interface WebSearchRequest {
+  readonly url: string
+  readonly headers: Record<string, string>
+  readonly body: unknown
+}
+
+export const requests: WebSearchRequest[] = []
+export const signals: AbortSignal[] = []
+let responseBody = ""
+let responseStatus = 200
+let responseHeaders: Record<string, string> = {}
+
+export function resetWebSearchFixture(body: string, status = 200) {
+  requests.length = 0
+  signals.length = 0
+  responseBody = body
+  responseStatus = status
+  responseHeaders = {}
+}
+
+export function setResponseHeaders(headers: Record<string, string>) {
+  responseHeaders = headers
+}
+
+const http = Layer.succeed(
+  HttpClient.HttpClient,
+  HttpClient.make((request, url, signal) =>
+    Effect.sync(() => {
+      signals.push(signal)
+      if (request.body._tag !== "Uint8Array" && request.body._tag !== "Empty")
+        throw new Error(`Unexpected request body: ${request.body._tag}`)
+      requests.push({
+        // A GET request carries its search words in the address.
+        url: request.body._tag === "Empty" ? url.href : request.url,
+        headers: request.headers,
+        body: request.body._tag === "Empty" ? undefined : JSON.parse(new TextDecoder().decode(request.body.body)),
+      })
+      return HttpClientResponse.fromWeb(
+        request,
+        new Response(responseBody, { status: responseStatus, headers: responseHeaders }),
+      )
+    }),
+  ),
+)
+
+export const webSearchIntegrationTest = testEffect(
+  Layer.merge(
+    AppNodeBuilder.build(LayerNode.group([Integration.node, Credential.node, Bus.node, Form.node, WebSearch.node]), [
+      Config.node.replace(Config.testLayer()),
+    ]),
+    http,
+  ),
+)

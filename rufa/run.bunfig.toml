@@ -1,0 +1,2 @@
+# Used when Rufa Coder runs from source, so that Bun does not read the bunfig.toml of the project it was started in:
+# its `preload` would run that project's code before Rufa Coder. The JSX preload is passed on the command line.

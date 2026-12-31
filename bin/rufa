@@ -1,0 +1,37 @@
+#!/bin/sh
+# Starts Rufa Coder: the built executable when there is one, otherwise the source with Bun.
+# RUFA_CODER_FROM_SOURCE=1 always uses the source.
+set -eu
+
+script=$0
+while [ -L "$script" ]; do
+  link=$(readlink "$script")
+  case $link in
+    /*) script=$link ;;
+    *) script=$(dirname "$script")/$link ;;
+  esac
+done
+root=$(cd "$(dirname "$script")/.." && pwd -P)
+
+os=$(uname -s | tr '[:upper:]' '[:lower:]')
+arch=$(uname -m)
+case $arch in
+  x86_64 | amd64) arch=x64 ;;
+  aarch64) arch=arm64 ;;
+esac
+binary=$root/dist/rufa-coder-$os-$arch/rufa
+if [ "${RUFA_CODER_FROM_SOURCE:-}" != 1 ] && [ -x "$binary" ]; then
+  exec "$binary" "$@"
+fi
+
+bun=$root/.rufa-toolchain/bin/bun
+[ -x "$bun" ] || bun=$(command -v bun || true)
+if [ -z "$bun" ]; then
+  echo "rufa: no built executable and no Bun. Install Bun 1.4.4 or later (https://bun.sh), then run:" >&2
+  echo "  cd $root && bun install && bun run rufa/build.ts" >&2
+  exit 1
+fi
+# Nothing may come from the directory it is started in; see bunFlags in packages/cli/src/util/process.ts.
+# The channel gives a start from source the defaults and the limits of a built program.
+exec "$bun" --no-env-file --no-install --config="$root/rufa/run.bunfig.toml" --define 'RUFA_CODER_CHANNEL:"source"' \
+  --preload="$root/packages/cli/node_modules/@opentui/solid/scripts/preload.js" "$root/packages/cli/src/index.ts" "$@"
