@@ -12,6 +12,10 @@ import { KV } from "@rufa-coder/core/kv"
 import { LayerNode } from "@rufa-coder/util/effect/layer-node"
 import { branch, commit, git, read, withRemote } from "./fixture/git"
 import { testEffect } from "./lib/effect"
+import { TrustedExecutable } from "@rufa-coder/util/trusted-executable"
+
+// The remotes of these tests are folders on this computer.
+TrustedExecutable.git.protocols = "file"
 
 const it = testEffect(Layer.empty)
 

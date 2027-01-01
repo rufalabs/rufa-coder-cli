@@ -1,3 +1,5 @@
+import { TrustedExecutable } from "@rufa-coder/util/trusted-executable"
+import { Rufa } from "@rufa-coder/util/rufa"
 import { Clock, Effect, Equal, FiberHandle, Option, Schema, Semaphore, Stream } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { ChildProcess } from "effect/process"
@@ -86,7 +88,14 @@ export function make(
 
       const command = (args: string[]) =>
         processes
-          .run(ChildProcess.make("az", args, { extendEnv: true, stdin: "ignore" }), { timeout: "10 seconds" })
+          .run(
+            ChildProcess.make(TrustedExecutable.find("az", [process.cwd()]) ?? "/nowhere/az", args, {
+              env: Rufa.withoutSecrets,
+              extendEnv: true,
+              stdin: "ignore",
+            }),
+            { timeout: "10 seconds" },
+          )
           .pipe(
             Effect.flatMap(AppProcess.requireSuccess),
             Effect.flatMap((result) => decodeJSON(result.stdout.toString("utf8"))),

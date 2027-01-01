@@ -35,6 +35,7 @@ export const AppOptions = Schema.Struct({
       file: Schema.optional(Schema.String),
       content: Schema.optional(Schema.String),
       trust: Schema.optional(Schema.String),
+      trustAll: Schema.optional(Schema.Boolean),
     }),
   ),
   instructions: Schema.optional(

@@ -312,6 +312,7 @@ const snapshot = (capture: () => Effect.Effect<Snapshot.ID | undefined>) =>
       transform: () => Effect.succeed({ dispose: Effect.void }),
       reload: () => Effect.void,
       capture,
+      repositories: () => Effect.succeed([]),
       files: () => Effect.succeed([]),
       diff: () => Effect.succeed([]),
       restore: () => Effect.void,

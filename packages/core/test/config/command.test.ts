@@ -7,6 +7,8 @@ import { Directory, Document, Event, Info } from "@rufa-coder/schema/config"
 import { Model } from "@rufa-coder/schema/model"
 import { Session } from "@rufa-coder/core/session"
 import { SessionExecution } from "@rufa-coder/core/session/execution"
+import { SessionRunnerModel } from "@rufa-coder/core/session/runner/model"
+import { Model as CoreModel } from "@rufa-coder/core/model"
 import { Job } from "@rufa-coder/core/job"
 import { SubagentJob } from "@rufa-coder/core/session/subagent-job"
 import { Agent } from "@rufa-coder/core/agent"
@@ -22,6 +24,8 @@ import { Bus } from "@rufa-coder/core/bus"
 import { Credential } from "@rufa-coder/core/credential"
 import { WellKnown } from "@rufa-coder/core/wellknown"
 import { Global } from "@rufa-coder/util/global"
+import { FileAccess } from "@rufa-coder/core/file-access"
+import { Permission } from "@rufa-coder/core/permission"
 import { AppProcess } from "@rufa-coder/util/process"
 import { Location } from "@rufa-coder/core/location"
 import { Mcp } from "@rufa-coder/core/mcp/index"
@@ -59,6 +63,10 @@ const it = testEffect(
       Job.node,
       SubagentJob.node,
       Agent.node,
+      Permission.node,
+      FileAccess.node,
+      CoreModel.node,
+      SessionRunnerModel.node,
     ]),
     [
       Mcp.node.replace(emptyMcpLayer),

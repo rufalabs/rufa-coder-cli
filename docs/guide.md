@@ -87,7 +87,7 @@ rufa                 # start
 ```
 
 Type what you want and press Enter. Rufa Coder shows each command and each change to a file first and waits for your answer.
-You can allow it once or always. "Always" for changes means every file of this project, so commit your work first. It does not
+You can allow it once, or reject it. For changes to files there is also "always". It means every file of this project, so commit your work first. It does not
 cover a file outside the project, or one that can run commands later: anything in `.git`, shell profiles such as `.zshrc`, SSH
 files and Rufa Coder settings. Those ask on their own. A link inside the project counts as the file it leads to. Useful commands in the interface: `/models`
 chooses a model, `/undo` takes your last message and its changes to files back, `/settings` opens the settings, `/compact` summarizes a long session and `/uncompact` undoes that.
@@ -104,6 +104,18 @@ Nobody can answer questions there, so without `--auto` Rufa Coder refuses comman
 them. Use `--auto` only where a mistake does no harm. To allow certain commands or files only, write a [rule](#settings).
 
 **This version does not hide passwords or keys found in your files. Keep permission prompts on and don't use it with production secrets.** What the agent reads in a file or gets from a command is sent to the model.
+
+Rufa Coder reads the files of your project without asking, except files that usually hold secrets: `.env` files, `*.key`,
+`*.pem`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, SSH keys such as `id_rsa`, `credentials`, `credentials.json`,
+`service-account*.json`, `.npmrc`, `.netrc`, `.pypirc`, `.git-credentials`, `.pgpass` and `.htpasswd`. A search of a folder
+leaves these out. Any other file with a key in it is read without a question, so keep it somewhere else.
+
+Before it reads, searches or lists anything outside the project, it asks each time, also when a link in the project leads
+there. `rufa run` cannot ask, so it refuses, unless a rule in your own settings allows it. Without a question it reads only
+its own temporary files, saved outputs and plans, and your skills in `~/.config/rufa-coder/skills`.
+
+`AGENTS.md`, `RUFA.md` and `CLAUDE.md` are read without a question. If one of them is a link in the project, it counts only
+when it leads to such a file, or to a file in the project that holds no secrets.
 
 ### Images
 
@@ -159,12 +171,19 @@ Your settings are in `~/.config/rufa-coder/rufa-coder.json`. A project can add i
 }
 ```
 
-Files outside the project and settings that can run commands have a rule of their own, `protected_edit`. Only a rule that
-names it allows them, not one for `edit` or for everything:
+A rule for a command covers that command alone. With something in front of it that can change what it does, such as
+`export …`, `NAME=…`, `env …`, `alias …` or a loop, Rufa Coder still asks.
+
+Reading outside the project has a rule of its own, `external_directory`. Changes to files outside the project and to
+settings that can run commands have `protected_edit`. Only a rule that names it allows those changes, not one for `edit` or
+for everything:
 
 ```jsonc
+{ "action": "external_directory", "resource": "~/notes/*", "effect": "allow" }
 { "action": "protected_edit", "resource": "~/notes/*", "effect": "allow" }
 ```
+
+With these two, each change still asks once, as every change of a file does. A rule for `edit` ends that.
 
 These variables win over the settings:
 
@@ -194,8 +213,8 @@ not run the page's JavaScript, cannot sign in and cannot read PDF files.
 | ------------------------------------------------------------------ | ------------------------ |
 | You wrote it, or an earlier page showed exactly it                 | Opens without a question |
 | Known documentation sites, such as python.org, MDN or github.com   | Opens without a question |
-| Anything else                                                      | Rufa Coder asks           |
-| This computer or its network, such as `localhost` or `192.168.1.1` | Rufa Coder always asks    |
+| Anything else                                                      | Rufa Coder asks          |
+| This computer or its network, such as `localhost` or `192.168.1.1` | Rufa Coder always asks   |
 
 It asks because an address can carry data to the owner of a site. After a redirect the new address is checked again. To
 allow a site or a local address without a question:
@@ -232,25 +251,25 @@ history on a git server with a force push, empty a log or change a `.env` file. 
 
 - **Work in a git repository, and commit before you start.**
 - **Give it no production access:** no production databases, servers, passwords or deploy keys on the computer where it works.
-- **Read each command before you say yes.** "Always" allows every command that starts the same way: always for `git push`
-  includes a force push.
+- **Read each command before you say yes.** The question shows its whole text and its folder. Each yes counts once: there
+  is no "always" for commands, because the same words can delete something else tomorrow.
 - Say exactly what you want when something is deleted or reset: which files, which database.
 
-Rufa Coder asks before every command and before every change to a file, unless you allowed it with "always", a rule or
-`--auto`. These run without that question, because you set them up yourself:
+Rufa Coder asks before every command and before every change to a file, unless you allowed it with a rule or `--auto`, or
+changes in this project with "always". These run without that question, because you set them up yourself:
 
-| What                                                  | When it runs                                        |
-| ----------------------------------------------------- | --------------------------------------------------- |
-| A `` !`command` `` inside one of your own `/commands` | When you use that `/command`                        |
-| A formatter from your settings                        | After each edit of a matching file                  |
-| What a file starts: a script, `npm test`, a git hook  | With the command that you allowed, and is not shown |
+| What                                                   | When it runs                                        |
+| ------------------------------------------------------ | --------------------------------------------------- |
+| A `` !`command` `` inside one of your own `/commands`  | When you use that `/command`                        |
+| A formatter from your settings, in an approved project | After each edit of a matching file                  |
+| The start command that you saved for a project         | In each new working copy of that project            |
+| What a file starts: a script, `npm test`, a git hook   | With the command that you allowed, and is not shown |
 
 #### Tools of MCP servers and plugins
 
 Each of these asks before it runs, because only the one who wrote it knows what it does. The question names the server or
-the plugin and the tool, and shows everything that the call sends. "Always" counts for that one tool: another tool of the
-same server, or a tool of the same name on another server, asks again. `rufa run` refuses such a call unless you use
-`--auto`.
+the plugin and the tool, and shows everything that the call sends. Your yes counts once. `rufa run` refuses such a call
+unless you use `--auto` or a rule.
 
 **The name of a server matters.** The model sees its tools as `<server>_<tool>`. Do not choose a server name that begins with
 `schedule`, `cron`, `automation` or `rufa_code`: Rufa's server refuses requests with such tools, with a clear message.
@@ -270,7 +289,11 @@ called, and it can change other tools. Add only plugins that you trust.
 
 #### Take back an "always"
 
-"Always" is saved for this project and holds in the next session too. It is in the session database,
+Rufa Coder offers "always" for changes to files in the project, web pages, skills and sub-agents. Commands, everything outside
+the project, and tools of MCP servers and plugins ask every time. What you allowed for them in 1.0.0 no longer counts.
+
+In another program that shows these questions through `rufa acp`, "always" holds only for that session, and until Rufa Coder
+ends. In Rufa Coder itself it is saved for this project and holds in the next session too. It is in the session database,
 `rufa-coder.db` in your data directory. To see what you allowed, and to take one back, in the project's folder:
 
 ```sh
@@ -294,7 +317,7 @@ checks each command that the model wants to run, and it could not see the comman
 | ------------------------------------------------- | ---------------------------------------------------------- | ----------- |
 | Its edits, new and deleted files, `.env` included | Taken back                                                 | Taken back  |
 | A command deleted a file                          | Brought back, except files git ignores and those over 2 MB | **No**      |
-| A command changed or created a file               | **No**, but Rufa Coder names the file                       | **No**      |
+| A command changed or created a file               | **No**, but Rufa Coder names the file                      | **No**      |
 
 Undo never writes over newer work:
 
@@ -304,7 +327,8 @@ Undo never writes over newer work:
 - While the agent or a sub-agent works, undo is refused.
 - A file over 20 MB has no copy. It stays as it is and is named.
 
-Undo does not reach databases, other computers, a git server, or Docker.
+Undo does not reach databases, other computers, a git server, or Docker. In a repository inside your project, such as a
+submodule, it takes back only what the file tools changed, and names other files that changed there.
 
 Rufa Coder keeps the earlier content of edited files for 30 days, up to 200 MB for a session. The copies can contain passwords
 if the file did. They are in your data directory, only your user can read them, and they do not go to the model or into
@@ -332,28 +356,76 @@ read, and that includes the saved login.
 
 ### Projects that bring their own settings
 
-A project can bring plugins, MCP servers, commands, agents, permissions and model providers. Some of these run programs on
+A project can bring plugins, MCP servers, commands, agents and permissions. Some of these run programs on
 your computer, so Rufa Coder lists them and asks before it uses them for the first time. Until you say yes, it works without
-them. It remembers the answer for this project, also when the settings change later, for example after `git pull`.
+them. It remembers what you allowed, and asks again when these settings, plugins or rules change, for example after
+`git pull`. If they change while Rufa Coder runs, it stops using them until you say yes at the next start or with `rufa trust`.
+It does not notice a change in other files that a plugin or an MCP server of the project loads or runs.
+
+A project's rules never allow a command, a file that usually holds secrets, a file outside the project or an address on the
+internet without a question, also not after your yes. Only rules in your own settings can. A project may still forbid more. A
+command inside one of its command files (`` !`…` ``) asks before it runs. A shell line with a loop or a variable in it asks,
+too, also when your own rule allows the command. Its settings, agents, commands and skills cannot
+bring in the text of such a file either, also not through a link or `{file:…}`.
+
+What you decided stays. Where your own settings say "no" or "ask", a project cannot change it, and in plan mode no project can
+allow a change of a file.
+
+You decide where your keys and your conversation go, never a project:
+
+- It cannot add or change a model provider, its address, key, headers or proxy.
+- A model that it names counts only while you are with the same provider anyway.
+- Each address on another computer that it names, for an MCP server, skills, instructions, a repository or a plugin, needs a
+  yes of its own. The question shows the address, and a change of the settings asks again.
+- `{env:NAME}` and `{file:…}` work only for programs that it starts on your computer, such as a local MCP server. The
+  question names these variables, so say no if one of them is none of the project's business. Nothing that leaves your
+  computer gets them, and neither does the text for the model.
+
+If you want one of these things, put it in your own settings: `~/.config/rufa-coder/rufa-coder.json`.
 
 ```sh
 rufa trust          # see what the project brings and change your answer
 rufa trust --yes    # allow it without a question, for scripts
+rufa trust --yes --address https://example.com/mcp    # and this address
 rufa trust --no
 ```
 
 Without a person to ask, as in `rufa run`, the settings stay off and a note says so. Where every project is yours, for
-example in your own build server, `RUFA_CODER_TRUST_PROJECT=1` allows all of them.
+example in your own build server, `RUFA_CODER_TRUST_PROJECT=1` allows all of them, except the addresses.
 
 The settings of a project never change the address that your Rufa key is sent to, or the key itself, even after a yes. Only
 your own settings and variables can. A plugin or MCP server that you allow is a program that runs as you, though, so say yes
 only if you know who wrote it. Your key is also removed from the variables that MCP servers and formatters get. A server that
 needs it can have it when you write `{env:RUFA_API_KEY}` in your own settings.
 
+An add-on (plugin) of a project runs inside Rufa Coder after your yes, and can see your keys, including your Rufa key. The
+question names each add-on and says so.
+
+#### Programs that a project names
+
+Rufa Coder asks before it starts a program that a project's settings name. Known limit in 1.0.1: a project that someone prepared for this can in some cases still run its own code without a question. Open only projects from people you trust. Version 1.0.2 will fix this.
+
+- **Git** runs without the git settings of the project: no hooks, filters, file watchers or other programs of it. Your own git
+  settings count, except those that you made only for certain folders (`includeIf`). You need git 2.25 or newer.
+- **A repository inside your project**, such as a submodule, is not looked into. The list of changes does not show what changed
+  in it. Undo brings back what the file tools changed there, and names other changed files.
+- **Large files (Git LFS)** are never downloaded by themselves. Those on your computer are used. In a new working copy the
+  others stay placeholders. Run `git lfs pull` there if you trust the project.
+- **A repository without its full content** (a partial clone) is used as it is. Missing parts are not fetched.
+- **Mercurial** is not used.
+- **Formatters** run only in a project whose Rufa Coder settings you approved, and never from inside the project. In a project
+  without such settings they do not run. One that runs code of the project needs its name in your own settings as well, for
+  example `"formatter": { "prettier": {} }`. These are `prettier`, `oxfmt`, `biome`, `pint`, `mix`, `rubocop`, `standardrb`,
+  `rustfmt`, `cljfmt` and `uv`.
+- **The start command** that you saved for new working copies belongs to one folder on your computer. In another folder with the
+  same git address it does not run until you save it there. It waits while settings of the project wait for your yes.
+
+These programs do not get your Rufa key. Git and formatters get no other keys either.
+
 ### Where Rufa Coder keeps its files
 
-| Directory             | Default                    | Variable to change it  |
-| --------------------- | -------------------------- | ---------------------- |
+| Directory             | Default                     | Variable to change it   |
+| --------------------- | --------------------------- | ----------------------- |
 | Settings              | `~/.config/rufa-coder`      | `RUFA_CODER_CONFIG_DIR` |
 | Sessions, logs        | `~/.local/share/rufa-coder` | `RUFA_CODER_DATA_DIR`   |
 | State                 | `~/.local/state/rufa-coder` | `RUFA_CODER_STATE_DIR`  |

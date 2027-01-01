@@ -7,6 +7,10 @@ import { AppNodeBuilder } from "@rufa-coder/core/effect/app-node-builder"
 import { Global } from "@rufa-coder/util/global"
 import { Npm } from "@rufa-coder/util/npm"
 import { tmpdir } from "./fixture/tmpdir"
+import { TrustedExecutable } from "@rufa-coder/util/trusted-executable"
+
+// The repositories of these tests are folders on this computer.
+TrustedExecutable.git.protocols = "file"
 
 const win = process.platform === "win32"
 

@@ -1,5 +1,6 @@
 export * as Npm from "./npm.js"
 
+import { TrustedExecutable } from "./trusted-executable.js"
 import path from "path"
 import { createHash, randomUUID } from "node:crypto"
 import { Clock, Effect, Schema, Context, Layer, Option, FileSystem } from "effect"
@@ -9,6 +10,20 @@ import { EffectFlock } from "./effect-flock.js"
 import { makeGlobalNode } from "./effect/app-node.js"
 import { filesystem } from "./effect/app-node-platform.js"
 import { NpmConfig } from "./npm-config.js"
+
+/** The packages start git themselves. It gets the user's login for a private repository, no other key, and only these ways out. */
+function forGit() {
+  const keep = ["GH_TOKEN", "GITHUB_TOKEN", "GITLAB_TOKEN", "NPM_TOKEN", "NODE_AUTH_TOKEN"]
+  return {
+    git: TrustedExecutable.find("git", [process.cwd()]) ?? false,
+    env: {
+      ...process.env,
+      ...TrustedExecutable.environment([process.cwd()], keep),
+      GIT_ALLOW_PROTOCOL: TrustedExecutable.git.protocols,
+      GIT_TERMINAL_PROMPT: "0",
+    },
+  }
+}
 
 export class InstallFailedError extends Schema.TaggedError<InstallFailedError>()("NpmInstallFailedError", {
   add: Schema.Array(Schema.String).pipe(Schema.optional),
@@ -289,6 +304,7 @@ const layer = Layer.effect(
           progress: false,
           savePrefix: "",
           ignoreScripts: true,
+          ...forGit(),
         })
         return yield* Effect.tryPromise({
           try: () =>
@@ -445,6 +461,7 @@ const layer = Layer.effect(
         preferOnline: true,
         noGitRevCache: true,
         ignoreScripts: true,
+        ...forGit(),
         // Pacote spawns Git directly rather than through AppProcess.
         windowsHide: true,
       }
@@ -484,7 +501,12 @@ const layer = Layer.effect(
           options: Record<string, unknown>,
         ) => { resolve(): Promise<string>; resolvedRef: { readonly type: string } | null }
       }
-      const fetcher = new GitFetcher(pkg, { ...(yield* NpmConfig.load(root)), ignoreScripts: true, windowsHide: true })
+      const fetcher = new GitFetcher(pkg, {
+        ...(yield* NpmConfig.load(root)),
+        ignoreScripts: true,
+        ...forGit(),
+        windowsHide: true,
+      })
       yield* Effect.tryPromise({
         try: () => fetcher.resolve(),
         catch: (cause) => new InstallFailedError({ dir: root, cause }),

@@ -225,6 +225,24 @@ export const withoutSecrets: Readonly<Record<string, undefined>> = Object.fromEn
   [...secrets].map((name) => [name, undefined]),
 )
 
+const keyName = /(?:API_?KEY|ACCESS_KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL)/i
+
+/**
+ * Removes all keys, also those of other providers, from a program that Rufa Coder starts by itself: the user neither saw
+ * that program nor gave it anything. `keep` is for one that needs a key for its own work.
+ */
+export const withoutKeys = (
+  environment: Readonly<Record<string, string | undefined>> = process.env,
+  keep: readonly string[] = [],
+): Readonly<Record<string, undefined>> => ({
+  ...Object.fromEntries(
+    Object.keys(environment)
+      .filter((name) => keyName.test(name) && !keep.includes(name))
+      .map((name) => [name, undefined]),
+  ),
+  ...withoutSecrets,
+})
+
 /**
  * The environment for commands that the model or a terminal runs: without Rufa Coder's own credentials, which a command
  * could print into the conversation.

@@ -235,7 +235,8 @@ on.live("reads, writes and runs commands on a paired machine without requesting 
         editor.update(toolIdentity.agent, (agent) => {
           agent.permissions.push({ action: "shell", resource: "*", effect: "allow" })
           agent.permissions.push({ action: "edit", resource: "*", effect: "allow" })
-          // The machine is outside the project, so a rule has to allow changes there by name.
+          // The machine is outside the project, so rules have to allow reading and changes there by name.
+          agent.permissions.push({ action: "external_directory", resource: "gpu:/work/*", effect: "allow" })
           agent.permissions.push({ action: "protected_edit", resource: "gpu:/work/*", effect: "allow" })
         }),
       )
@@ -1114,7 +1115,9 @@ on.effect("runs a command on a Windows machine under its PowerShell from a POSIX
       expect(worker.runs[0].cwd).toBe("C:\\work")
       const external = tools.assertions.filter((entry) => entry.action === "external_directory")
       expect(external.flatMap((entry) => entry.resources)).toEqual(["win:C:/work/*", "win:C:/work/sub/*"])
+      // With a part that is unknown, the question names all of it.
       expect(tools.assertions.find((entry) => entry.action === "shell")?.resources).toEqual([
+        "Set-Location sub",
         "Set-Location $env:USERPROFILE",
       ])
     }).pipe(Effect.provide(graph(tools)))
@@ -1558,7 +1561,8 @@ on.effect("locks a machine file apart from a local file with the same path, and 
       for (let turn = 0; turn < 5; turn++) yield* Effect.yieldNow
       expect(order).toEqual(["local"])
 
-      // The edit tool takes the same machine lock: it cannot finish, or even ask for edit approval, while the file is held.
+      // The edit tool asks without holding the lock, so that a slow answer blocks nobody. It takes the same machine
+      // lock to check the file again and to write: until then nothing is written.
       const edited = yield* Deferred.make<void>()
       const edit = yield* Effect.forkChild(
         executeTool(
@@ -1568,11 +1572,13 @@ on.effect("locks a machine file apart from a local file with the same path, and 
         { startImmediately: true },
       )
       for (let turn = 0; turn < 1000; turn++) {
-        if ((yield* Deferred.isDone(edited)) || tools.assertions.some((entry) => entry.action === "edit")) break
-        yield* Effect.yieldNow
+        if (yield* Deferred.isDone(edited)) break
+        if (tools.assertions.some((entry) => entry.action === "edit") && turn > 50) break
+        yield* Effect.promise(() => Bun.sleep(1))
       }
+      expect(tools.assertions.some((entry) => entry.action === "edit")).toBe(true)
       expect(yield* Deferred.isDone(edited)).toBe(false)
-      expect(tools.assertions.some((entry) => entry.action === "edit")).toBe(false)
+      expect(text((yield* machine.files.read("/work/a")).bytes)).toBe("one")
 
       yield* Deferred.succeed(release, undefined)
       yield* Fiber.join(first)

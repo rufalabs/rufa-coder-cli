@@ -220,7 +220,10 @@ export const Plugin = {
                   { aliases: FileAccess.aliases([target]) },
                 )
                 const output = yield* ctx.worktree.create({ projectID: ctx.location.project.id, name: input.name })
-                return { output, content: `Created worktree in ${output.directory}.` }
+                return {
+                  output,
+                  content: [`Created worktree in ${output.directory}.`, ...(output.notices ?? [])].join("\n"),
+                }
               }).pipe(Effect.mapError(toolFailure(`Unable to create worktree ${input.name}`))),
           })
           draft.add({

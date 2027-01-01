@@ -3,14 +3,14 @@ import { appendFile, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { sandbox } from "./cli"
 
-/** A tool server that names its tools in no sorted order and answers after `wait` milliseconds. */
+/** A tool server that names its tools in no sorted order and answers once the file `gate` exists, if it is given one. */
 const toolServer = `
-const [name, wait] = process.argv.slice(2)
+const [name, gate] = process.argv.slice(2)
 const tool = (name) => ({ name, description: name, inputSchema: { type: "object", properties: {} } })
 require("readline").createInterface({ input: process.stdin }).on("line", async (line) => {
   const message = JSON.parse(line)
   if (message.id === undefined) return
-  if (message.method === "initialize") await new Promise((resolve) => setTimeout(resolve, Number(wait)))
+  while (gate && !require("fs").existsSync(gate)) await new Promise((resolve) => setTimeout(resolve, 50))
   const result = message.method === "initialize"
     ? { protocolVersion: message.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name, version: "1" } }
     : message.method === "tools/list" ? { tools: [tool("zeta"), tool("alpha")] } : {}
@@ -47,6 +47,16 @@ function model() {
   })
   return { url: `http://127.0.0.1:${server.port}/v1`, steps, [Symbol.dispose]: () => void server.stop(true) }
 }
+const connected = async (cli: { api: (method: string, path: string) => Promise<any> }, name: string) => {
+  for (const until = Date.now() + 20_000; Date.now() < until; await Bun.sleep(50))
+    if (
+      (await cli.api("GET", "/api/mcp")).data.some(
+        (item: any) => item.name === name && item.status.status === "connected",
+      )
+    )
+      return
+  throw new Error(`the tool server ${name} did not connect`)
+}
 const call = (name: string, input: object) => `CALL ${name} ${Buffer.from(JSON.stringify(input)).toString("base64")}`
 
 test("every step repeats the start of the one before it, so the server can reuse it", async () => {
@@ -55,15 +65,16 @@ test("every step repeats the start of the one before it, so the server can reuse
   const script = path.join(box.directory, "tools.js")
   await writeFile(script, toolServer)
   await writeFile(path.join(box.project, "AGENTS.md"), "First rule.\n")
-  const tools = (name: string, wait: number) => ({
+  const gate = path.join(box.directory, "start-slow")
+  const tools = (name: string, gate?: string) => ({
     type: "local",
-    command: [process.execPath, script, name, String(wait)],
+    command: [process.execPath, script, name, ...(gate ? [gate] : [])],
   })
   const env = {
     RUFA_API_BASE_URL: server.url,
     RUFA_CODER_CONFIG_CONTENT: JSON.stringify({
       permissions: [{ action: "*", resource: "*", effect: "allow" }],
-      mcp: { servers: { slow: tools("slow", 2_000), fast: tools("fast", 0) } },
+      mcp: { servers: { slow: tools("slow", gate), fast: tools("fast") } },
     }),
   }
   let id = ""
@@ -84,7 +95,10 @@ test("every step repeats the start of the one before it, so the server can reuse
     // Work that changes the folder, while a tool server is still starting.
     await first.say(call("shell", { command: "git init -q; echo hi > new.txt", description: "Change the folder" }))
     await appendFile(path.join(box.project, "AGENTS.md"), "Second rule.\n")
-    await Bun.sleep(2_500)
+    await writeFile(gate, "")
+    await connected(first.cli, "slow")
+    // Its tools join a moment later.
+    await Bun.sleep(1_000)
     await first.say("go on")
     // A tool that this version does not have: the model hears that, nobody is asked, and nothing else changes.
     await first.say(call("websearch", { query: "bun latest version" }))
@@ -98,11 +112,11 @@ test("every step repeats the start of the one before it, so the server can reuse
   // What changed is told at the end of the conversation and not in the text at its start.
   expect(JSON.stringify(steps.at(-1).messages[0])).not.toContain("Second rule.")
   const names = (step: any): string[] => step.tools.map((tool: any) => tool.function.name)
-  expect(names(steps[1]).filter((name) => !names(steps[0]).includes(name))).toEqual(["slow_alpha", "slow_zeta"])
+  expect(names(steps[2]).filter((name) => !names(steps[1]).includes(name))).toEqual(["slow_alpha", "slow_zeta"])
   for (const [index, step] of steps.slice(1).entries()) {
     const before = steps[index]
     // The tools of a server that was still starting join once, when it is ready. Nothing else ever changes the list.
-    const known = index === 0 ? step.tools.filter((tool: any) => !tool.function.name.startsWith("slow_")) : step.tools
+    const known = index === 1 ? step.tools.filter((tool: any) => !tool.function.name.startsWith("slow_")) : step.tools
     expect(JSON.stringify(known)).toBe(JSON.stringify(before.tools))
     expect(JSON.stringify(step.messages.slice(0, before.messages.length))).toBe(JSON.stringify(before.messages))
     const { messages: _, tools: __, ...settings } = step

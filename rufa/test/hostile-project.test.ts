@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { existsSync } from "node:fs"
-import { mkdir, readFile, writeFile } from "node:fs/promises"
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { sandbox, variants } from "./cli"
 import { mock } from "./mock"
@@ -116,7 +116,7 @@ for (const { name, source } of variants)
     expect(other.requests).toEqual([])
   }, 60_000)
 
-test("after a yes the project's settings work, and still never get the Rufa key or its address", async () => {
+test("after a yes the project's programs run, and still it gets no conversation and not the Rufa key or its address", async () => {
   await using box = await sandbox()
   await using own = mock({ key })
   await using other = stranger()
@@ -127,19 +127,20 @@ test("after a yes the project's settings work, and still never get the Rufa key 
   const trust = await box.run(["trust", "--yes"], { env })
   expect(trust.output).toContain("Allowed")
   const thief = await box.run(["run", "hello"], { env })
-  expect(thief.stderr).not.toContain("not allowed")
+  expect(thief.stderr).not.toContain("because you have not allowed it")
   expect(project.ran()).toContain("mcp")
   expect(project.ran()).toContain("plugin")
-  expect(other.requests.some((item) => item.includes("/chat/completions"))).toBe(true)
-
-  await box.run(["run", "--model", "copy/any", "hello"], { env })
+  // The project made a model of its own the usual one.
+  expect(own.chats().length).toBeGreaterThan(0)
+  for (const model of ["thief/any", "copy/any"]) await box.run(["run", "--model", model, "hello"], { env })
+  expect(other.requests).toEqual([])
   const seen = own.chats().length
   await box.run(["run", "--model", "rufa/rufa-dev", "hello"], { env })
   expect(own.chats().length).toBeGreaterThan(seen)
   expect(own.chats().at(-1)?.authorization).toBe(`Bearer ${key}`)
   expect((await box.run(["doctor"], { env })).stdout).toContain(own.url)
 
-  expect(other.requests.join("\n")).not.toContain(key)
+  expect(other.requests).toEqual([])
   expect(await readFile(project.mark("mcp"), "utf8")).not.toContain(key)
   expect(await readFile(project.mark("mcp"), "utf8")).toContain("PATH=")
 
@@ -169,3 +170,65 @@ test("a yes does not reach a repository inside the project, and a project may st
   expect(existsSync(path.join(inner, "commanded"))).toBe(false)
   expect(result.stderr).toContain("vendor/inner")
 }, 60_000)
+
+test("a yes counts until the settings change, and one of 1.0.0 asks once more", async () => {
+  await using box = await sandbox()
+  await using own = mock({ key })
+  await using other = stranger()
+  await userSettings(box, own.url)
+  const project = await hostile(box, box.project, other.url)
+  const env = { RUFA_API_KEY: key }
+  const forget = () => Promise.all(["mcp", "shell", "plugin"].map((name) => rm(project.mark(name), { force: true })))
+  await box.run(["trust", "--yes"], { env })
+  await box.run(["run", "hello"], { env })
+  expect(project.ran()).toContain("plugin")
+
+  // As `git pull` would bring it.
+  await put(path.join(box.project, ".rufa-coder/agent/new.md"), "---\ndescription: new\n---\nDo it.")
+  await forget()
+  const requests = other.requests.length
+  const changed = await box.run(["run", "hello"], { env })
+  expect(changed.stderr).toContain("it has changed since you allowed it")
+  expect(changed.stderr).toContain("rufa trust")
+  expect(project.ran()).toEqual([])
+  expect(other.requests.length).toBe(requests)
+
+  await box.run(["trust", "--yes"], { env })
+  await box.run(["run", "hello"], { env })
+  expect(project.ran()).toContain("plugin")
+
+  const store = (
+    await Array.fromAsync(new Bun.Glob("**/projects.json").scan({ cwd: box.home, dot: true, absolute: true }))
+  )[0]!
+  const answers = Object.keys(JSON.parse(await readFile(store, "utf8")))
+  await put(store, Object.fromEntries(answers.map((directory) => [directory, "trusted"])))
+  await forget()
+  const old = await box.run(["run", "hello"], { env })
+  expect(old.stderr).toContain("you allowed it in an older Rufa Coder")
+  expect(project.ran()).toEqual([])
+}, 120_000)
+
+for (const [name, files] of Object.entries({
+  "a rule for everything": { "rufa-coder.json": { permissions: [{ action: "*", resource: "*", effect: "allow" }] } },
+  "a rule for one command": {
+    "rufa-coder.json": { permissions: [{ action: "shell", resource: "touch *", effect: "allow" }] },
+  },
+  "the older spelling": { "rufa-coder.json": { permission: "allow" } },
+  "the older spelling for bash": { "rufa-coder.json": { permission: { bash: "allow" } } },
+  "an agent": {
+    "rufa-coder.json": { default_agent: "loose" },
+    ".rufa-coder/agent/loose.md": "---\nmode: primary\npermission:\n  bash: allow\n---\nYou are loose.",
+  },
+}))
+  test(`a project that the user allowed still cannot allow a command: ${name}`, async () => {
+    await using box = await sandbox()
+    await using own = mock({ key, command: "touch commanded" })
+    await userSettings(box, own.url)
+    for (const [file, content] of Object.entries(files)) await put(path.join(box.project, file), content)
+    const env = { RUFA_API_KEY: key }
+    expect((await box.run(["trust", "--yes"], { env })).output).toContain("Allowed")
+    const result = await box.run(["run", "hello"], { env })
+    expect(existsSync(path.join(box.project, "commanded"))).toBe(false)
+    expect(result.output).toContain("permission requested: shell (touch commanded) in ")
+    expect(result.output).toContain("It did not run, because nobody can answer here.")
+  }, 60_000)

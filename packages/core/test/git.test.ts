@@ -11,6 +11,10 @@ import { branch, commit, initGit, initRepo, read, withRemote } from "./fixture/g
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { withEnv } from "./fixture/env"
 import { testEffect } from "./lib/effect"
+import { TrustedExecutable } from "@rufa-coder/util/trusted-executable"
+
+// The remotes of these tests are folders on this computer.
+TrustedExecutable.git.protocols = "file"
 
 const it = testEffect(LayerNode.compile(Git.node))
 
@@ -419,7 +423,9 @@ describe("Git trees", () => {
         yield* Effect.promise(() => $`git --git-dir ${storage} config --local --includes core.autocrlf`.text()),
       ).toBe("false\n")
       expect(
-        (yield* Effect.promise(() => fs.readFile(path.join(storage, "config"), "utf8"))).match(/rufa-coder\.gitconfig/g),
+        (yield* Effect.promise(() => fs.readFile(path.join(storage, "config"), "utf8"))).match(
+          /rufa-coder\.gitconfig/g,
+        ),
       ).toHaveLength(1)
       expect(
         yield* Effect.promise(() => $`git --git-dir ${storage} config --local --get-all include.path`.text()),

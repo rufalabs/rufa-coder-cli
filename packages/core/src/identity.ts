@@ -1,5 +1,7 @@
 export * as Identity from "./identity.js"
 
+import { TrustedExecutable } from "@rufa-coder/util/trusted-executable"
+import { Rufa } from "@rufa-coder/util/rufa"
 import { makeLocationNode } from "@rufa-coder/util/effect/app-node"
 import { httpFetch } from "@rufa-coder/util/effect/app-node-platform"
 import { AppProcess } from "@rufa-coder/util/process"
@@ -287,10 +289,18 @@ const layer = Layer.effect(
       const [program, ...args] = identity.command
       if (!program) return yield* fail("the command is empty")
       const result = yield* processes
-        .run(ChildProcess.make(program, args, { extendEnv: true, stdin: "ignore" }), {
-          timeout: COMMAND_TIMEOUT,
-          maxOutputBytes: 1024 * 1024,
-        })
+        .run(
+          ChildProcess.make(program, args, {
+            // The user's own command: a key of another provider can be what it needs.
+            env: { ...Rufa.withoutSecrets, PATH: TrustedExecutable.searchPath([process.cwd()]) },
+            extendEnv: true,
+            stdin: "ignore",
+          }),
+          {
+            timeout: COMMAND_TIMEOUT,
+            maxOutputBytes: 1024 * 1024,
+          },
+        )
         .pipe(Effect.mapError(() => fail("the command failed to start or did not finish within 60 seconds")))
       // Its output can hold secrets, so only the status is reported.
       if (result.exitCode !== 0) return yield* fail(`the command exited with status ${result.exitCode}`)

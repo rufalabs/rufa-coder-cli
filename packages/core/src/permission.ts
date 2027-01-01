@@ -22,6 +22,7 @@ import { InteractionSettlement } from "./session/interaction-settlement.js"
 import { SessionSchema } from "./session/schema.js"
 import { SessionStore } from "./session/store.js"
 import { SessionSide } from "./session/side.js"
+import { ExternalTool } from "./permission/external.js"
 import { PermissionPolicy } from "./permission/policy.js"
 import { PermissionSaved } from "./permission/saved.js"
 import { PluginHooks } from "./plugin/hooks.js"
@@ -48,6 +49,23 @@ export interface AssertInput extends Omit<Request, "id" | "message"> {
   readonly id?: ID
   readonly agent?: Agent.ID
 }
+
+/**
+ * What "Always allow" may cover. An answer for anything else counts for that one time only, also one that an older
+ * version saved: the same words can delete another folder tomorrow, a link can lead somewhere else, and nobody here
+ * knows what the tool of a server or a plugin does.
+ *
+ * `edit` is about files inside the project: a change that ends up outside of it, also through a link, is a
+ * `protected_edit`.
+ */
+const LASTING: ReadonlySet<string> = new Set(["edit", "webfetch", "websearch", "skill", "subagent", "todowrite"])
+
+const lasts = (input: { readonly action: string; readonly resources: readonly string[] }) =>
+  LASTING.has(input.action) && !input.resources.some(ExternalTool.isResource)
+
+/** Why a request asks although an earlier "Always allow" matches it. */
+export const OUTDATED =
+  'You answered "Always allow" before, but Rufa Coder now asks every time for this, because the same words can do something else later.'
 
 export type Aliases = Readonly<Record<string, readonly string[]>>
 
@@ -286,16 +304,41 @@ const layer = Layer.effect(
     }).pipe(Effect.uninterruptible)
     yield* Effect.addFinalizer(() => close)
 
-    const savedPolicy = Effect.fnUntraced(function* () {
-      return PermissionPolicy.fromRules(
-        (yield* saved.list({ projectID: location.project.id })).map(
-          (item): Permission.Rule => ({
-            action: item.action,
-            resource: item.resource,
-            effect: "allow",
-          }),
-        ),
+    const savedRules = Effect.fnUntraced(function* () {
+      return (yield* saved.list({ projectID: location.project.id })).map(
+        (item): Permission.Rule => ({
+          action: item.action,
+          resource: item.resource,
+          effect: "allow",
+        }),
       )
+    })
+
+    /** Saved rules that do not count any more and were already explained, so that each is explained once. */
+    const explained = new Set<string>()
+    const outdated = (input: AssertInput, rules: Permission.Ruleset) => {
+      const news = rules.filter(
+        (rule) =>
+          rule.action === input.action &&
+          !explained.has(`${rule.action} ${rule.resource}`) &&
+          input.resources.some((resource) => evaluate(input.action, resource, [rule]).effect === "allow"),
+      )
+      for (const rule of news) explained.add(`${rule.action} ${rule.resource}`)
+      return news.length > 0 ? OUTDATED : undefined
+    }
+
+    /** The rules of the sessions that started this one, up to the one that the user started. */
+    const above = Effect.fnUntraced(function* (session: SessionSchema.Info) {
+      const found = new Map<SessionSchema.ID, Permission.Ruleset>()
+      let next = session.parentID
+      while (next !== undefined && !found.has(next)) {
+        const parent = yield* sessions.get(next)
+        if (!parent) break
+        const agent = yield* agents.resolve(parent.agent)
+        found.set(next, [...(agent?.permissions ?? []), ...(parent.permissions ?? [])])
+        next = parent.parentID
+      }
+      return [...found.values()]
     })
 
     const configured = Effect.fnUntraced(function* (sessionID: SessionSchema.ID, agentID?: Agent.ID) {
@@ -304,7 +347,11 @@ const layer = Layer.effect(
       const agent = yield* agents.resolve(agentID ?? session.agent)
       return {
         side: !!session.fork && (yield* sessions.sideParent(sessionID)) !== undefined,
-        policy: PermissionPolicy.fromRules(agent?.permissions ?? missingAgentPermissions, session.permissions ?? []),
+        policy: PermissionPolicy.within(
+          PermissionPolicy.fromRules(agent?.permissions ?? missingAgentPermissions, session.permissions ?? []),
+          yield* above(session),
+          agent?.project === true,
+        ),
       }
     })
 
@@ -359,7 +406,9 @@ const layer = Layer.effect(
       const policy = ManagedPolicy.toolPolicy(statements, input, evaluationOptions)
       if (policy?.effect === "deny") return { effect: "deny" as const, message: policy.message, policy: base }
       const saveDenied = ManagedPolicy.saveDenied(statements, input, evaluationOptions)
-      const effective = saveDenied ? base : PermissionPolicy.fallback(base, yield* savedPolicy())
+      const rules = saveDenied ? [] : yield* savedRules()
+      const lasting = lasts(input)
+      const effective = lasting ? PermissionPolicy.fallback(base, PermissionPolicy.fromRules(rules)) : base
       const effect = PermissionPolicy.evaluateAll(effective, input.action, input.resources, evaluationOptions)
       const event = yield* hooks.trigger("permission", "evaluate", {
         sessionID: input.sessionID,
@@ -380,9 +429,16 @@ const layer = Layer.effect(
           policy: effective,
         }
       }
-      const save = saveDenied ? undefined : input.save
+      const save = saveDenied || !lasting ? undefined : input.save
       if (event.effect !== "ask" || unattended === undefined)
-        return { effect: event.effect, message: event.message, policy: effective, save, aliases }
+        return {
+          effect: event.effect,
+          message: event.message,
+          policy: effective,
+          save,
+          aliases,
+          ignored: lasting ? undefined : rules,
+        }
       // When an evaluate hook downgraded `allow` to `ask`, unattended rules must explicitly allow the request
       // rather than inheriting the pre-hook `allow` from `effective`.
       const settled =
@@ -409,9 +465,19 @@ const layer = Layer.effect(
 
     function request(
       input: AssertInput,
-      result: { readonly message?: string; readonly required?: boolean; readonly save?: readonly string[] },
+      result: {
+        readonly effect: Permission.Effect
+        readonly message?: string
+        readonly required?: boolean
+        readonly save?: readonly string[]
+        readonly ignored?: Permission.Ruleset
+      },
     ): Request {
-      const base = input.metadata && withoutUndefined(input.metadata)
+      const notice = result.effect === "ask" && result.ignored ? outdated(input, result.ignored) : undefined
+      const base =
+        input.metadata || notice
+          ? { ...(notice ? { notice } : {}), ...(input.metadata && withoutUndefined(input.metadata)) }
+          : undefined
       const metadata = result.required ? { ...base, required: true } : base
       return {
         id: input.id ?? ID.create(),

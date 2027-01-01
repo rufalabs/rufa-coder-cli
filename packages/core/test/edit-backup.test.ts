@@ -4,6 +4,7 @@ import fs from "fs/promises"
 import path from "path"
 import { Effect } from "effect"
 import { EditBackup } from "@rufa-coder/core/edit-backup"
+import { Environment } from "@rufa-coder/core/environment/index"
 import { localID } from "@rufa-coder/schema/environment"
 import { AbsolutePath } from "@rufa-coder/core/schema"
 import { SessionMessage } from "@rufa-coder/core/session/message"
@@ -62,16 +63,25 @@ test("refuses to write over newer work, before it writes anything", async () => 
   expect(await fs.readFile(second, "utf8")).toBe("a")
 })
 
-test("a change still happens when no copy can be kept", async () => {
+test("nothing is changed when no copy can be kept", async () => {
   await using tmp = await tmpdir()
   const file = path.join(tmp.path, "a.txt")
   await fs.writeFile(file, "a")
   const owner = step()
   await fs.mkdir(path.dirname(copies(owner.sessionID)), { recursive: true })
   await fs.writeFile(copies(owner.sessionID), "in the way")
-  await change(owner, file, "b")
-  expect(await fs.readFile(file, "utf8")).toBe("b")
+  expect(String(await change(owner, file, "b").catch((error) => error))).toContain("Nothing was written")
+  expect(await fs.readFile(file, "utf8")).toBe("a")
   await fs.rm(copies(owner.sessionID))
+})
+
+test("a new file needs no copy, and undo removes it", async () => {
+  await using tmp = await tmpdir()
+  const file = path.join(tmp.path, "new.txt")
+  const owner = step()
+  await change(owner, file, "b")
+  expect(await undo(owner)).toEqual({ restored: [file], kept: [] })
+  expect(existsSync(file)).toBe(false)
 })
 
 test("copies go away 30 days after the last change", async () => {
@@ -89,4 +99,37 @@ test("copies go away 30 days after the last change", async () => {
   expect(existsSync(copies(recent.sessionID))).toBe(true)
   await Effect.runPromise(EditBackup.remove(recent.sessionID))
   expect(existsSync(copies(recent.sessionID))).toBe(false)
+})
+
+test("keeps the copy that the message names when the broken file cannot be read any more", async () => {
+  if (process.platform === "win32" || process.getuid?.() === 0) return
+  await using tmp = await tmpdir()
+  const file = path.join(tmp.path, "a.txt")
+  await fs.writeFile(file, "the person's work")
+  const owner = step()
+  const error = await Effect.runPromise(
+    EditBackup.keep([place(file)])(
+      Effect.gen(function* () {
+        // Stands for a disk that no longer gives the file back.
+        yield* Effect.promise(async () => {
+          await fs.writeFile(file, "ha")
+          await fs.chmod(file, 0o000)
+        })
+        return yield* Effect.fail(new Environment.Damaged(file, "the disk reported an error (EIO)"))
+      }),
+    ).pipe(Effect.provideService(EditBackup.Step, owner), Effect.flip),
+  )
+  if (!(error instanceof Environment.Damaged) || !error.copy) throw new Error(`no copy named: ${String(error)}`)
+  expect(error.message).toContain(`The old text is saved in ${error.copy}.`)
+  expect(await fs.readFile(error.copy, "utf8")).toBe("the person's work")
+
+  // Undo does not guess: it writes nothing, neither while the file is unreadable nor when half a text comes back.
+  expect(String(await undo(owner).catch((cause) => cause))).toContain("Nothing was undone")
+  await fs.chmod(file, 0o600)
+  expect(String(await undo(owner).catch((cause) => cause))).toContain("Nothing was undone")
+  expect(await fs.readFile(file, "utf8")).toBe("ha")
+  expect(await fs.readFile(error.copy, "utf8")).toBe("the person's work")
+  // The person put the old text back by hand: nothing is left to undo, and nothing stands in the way.
+  await fs.writeFile(file, "the person's work")
+  expect(await undo(owner)).toEqual({ restored: [], kept: [] })
 })

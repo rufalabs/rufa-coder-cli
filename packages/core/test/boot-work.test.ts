@@ -146,10 +146,10 @@ const it = testEffect(
 )
 
 const expected = {
-  // Folder startup: project identity, VCS branch/remote reads and the Location's repository probe.
-  "boot: git spawns": 8,
-  // The step's snapshot: repository probe, snapshot init, diff, untracked files, ignore check, index and tree.
-  "turn: git spawns": 9,
+  // Folder startup (project identity, VCS branch and remote reads, the Location's repository probe) and the step's snapshot
+  // (repository probe, snapshot init, diff, untracked files, large files, ignore check, index and tree). Counted together:
+  // one of the startup's runs in the background, so it can fall on either side.
+  "boot + turn: git spawns": 16,
   // Git is resolved once per process, before this test, and every spawn uses that resolution. On Windows the shell
   // tool's ShellSelect.gitbash() looks up git once to find Git Bash (cached per process), so one lookup is allowed.
   "boot + turn: git lookups beyond one": 0,
@@ -182,14 +182,14 @@ describe("boot work", () => {
       })
       const location = locations.get(session.location)
       yield* Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(Effect.provide(location))
-      const boot = counters.gitSpawns.length
 
       counters.catalogLookups = 0
       yield* sessions.prompt({ sessionID: session.id, text: "hello" })
       yield* sessions.wait(session.id)
       const steps = (yield* sessions.context(session.id)).filter((message) => message.type === "assistant").length
       const lookups = counters.catalogLookups
-      const spawns = [...counters.gitSpawns]
+      // Once per program, not per start: which version it is.
+      const spawns = [...counters.gitSpawns].filter((command) => !command.includes("--version"))
 
       counters.azureModelEdits = 0
       yield* Model.Service.use((models) => models.reload().pipe(Effect.andThen(models.available()))).pipe(
@@ -197,8 +197,7 @@ describe("boot work", () => {
       )
 
       const measured: Record<keyof typeof expected, number> = {
-        "boot: git spawns": boot,
-        "turn: git spawns": spawns.length - boot,
+        "boot + turn: git spawns": spawns.length,
         "boot + turn: git lookups beyond one": Math.max(0, counters.gitLookups - 1),
         "boot + turn: git spawns not using the resolved executable": spawns.filter(
           (spawn) => !spawn.startsWith(`${executable} `),

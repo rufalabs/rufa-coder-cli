@@ -1,3 +1,5 @@
+import path from "node:path"
+import { TrustedExecutable } from "@rufa-coder/util/trusted-executable"
 import { AppProcess } from "@rufa-coder/util/process"
 import { Duration, Effect } from "effect"
 import { ChildProcess } from "effect/process"
@@ -66,10 +68,18 @@ export function remedy(owner: string | undefined) {
 const run = Effect.fnUntraced(function* (command: string, args: ReadonlyArray<string>, timeout: Duration.Input) {
   const appProcess = yield* AppProcess.Service
   return yield* appProcess
-    .run(ChildProcess.make(command, args, { stdin: "ignore", killSignal: "SIGKILL" }), {
-      timeout,
-      maxOutputBytes: 1024 * 1024,
-    })
+    .run(
+      ChildProcess.make(TrustedExecutable.find(command, [process.cwd()]) ?? path.join("/nowhere", command), args, {
+        env: TrustedExecutable.environment([process.cwd()]),
+        extendEnv: true,
+        stdin: "ignore",
+        killSignal: "SIGKILL",
+      }),
+      {
+        timeout,
+        maxOutputBytes: 1024 * 1024,
+      },
+    )
     .pipe(
       Effect.map((result) => (result.exitCode === 0 ? result.stdout.toString("utf8").trim() : "")),
       Effect.orElseSucceed(() => ""),

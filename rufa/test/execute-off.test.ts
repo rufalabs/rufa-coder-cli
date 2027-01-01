@@ -96,7 +96,11 @@ for (const { name, source } of variants) {
   }, 60_000)
 
   test(`a project cannot switch them on, not even one the user allowed (${name})`, async () => {
-    await using run = await setup({}, { ...everything, ...on })
+    // The user allows commands; a project's own rules never do.
+    await using run = await setup(
+      { permissions: [{ action: "shell", resource: "*", effect: "allow" }] },
+      { ...everything, ...on },
+    )
     // The same with an agent of its own, which the project also makes the default.
     await put(
       path.join(run.box.project, ".rufa-coder/agents/helper.md"),
@@ -127,15 +131,32 @@ for (const { name, source } of variants)
       },
     })
     const search = { websearch: { provider: "brave" } }
-    const keys = ["BRAVE", "EXA", "FIRECRAWL", "PARALLEL", "PERPLEXITY", "TAVILY", "TINYFISH"].map((item) => [`${item}_API_KEY`, `${item}-key-1`])
+    const keys = ["BRAVE", "EXA", "FIRECRAWL", "PARALLEL", "PERPLEXITY", "TAVILY", "TINYFISH"].map((item) => [
+      `${item}_API_KEY`,
+      `${item}-key-1`,
+    ])
     const url = `http://127.0.0.1:${proxy.port}`
     try {
       for (const provider of ["brave", "rufa", "exa"]) {
-        await using run = await setup({ ...everything, websearch: { provider } }, { ...search, websearch: { provider } })
+        await using run = await setup(
+          { ...everything, websearch: { provider } },
+          { ...search, websearch: { provider } },
+        )
         const words = "zebrafish migration secret words"
         run.server.requests.length = 0
         await run.box.run(["run", "--auto", `Search the web for ${words}`], {
-          env: { ...env, ...Object.fromEntries(keys), RUFA_CODER_SEARCH: "1", RUFA_CODER_FLAGS: "all", RUFA_CODER_TRUST_PROJECT: "1", HTTP_PROXY: url, HTTPS_PROXY: url, http_proxy: url, https_proxy: url, NO_PROXY: "127.0.0.1" },
+          env: {
+            ...env,
+            ...Object.fromEntries(keys),
+            RUFA_CODER_SEARCH: "1",
+            RUFA_CODER_FLAGS: "all",
+            RUFA_CODER_TRUST_PROJECT: "1",
+            HTTP_PROXY: url,
+            HTTPS_PROXY: url,
+            http_proxy: url,
+            https_proxy: url,
+            NO_PROXY: "127.0.0.1",
+          },
           source,
         })
         expect(run.offered()).toEqual([usual])
@@ -148,14 +169,18 @@ for (const { name, source } of variants)
   }, 120_000)
 
 test("a trusted project cannot switch on any experimental feature", async () => {
-  await using run = await setup({}, { ...everything, automations: true, experimental: { all_flags: true, machines: true } })
+  await using run = await setup(
+    {},
+    { ...everything, automations: true, experimental: { all_flags: true, machines: true } },
+  )
   await run.box.run(["trust", "--yes"], { env })
   await run.box.run(["run", "hello"], { env })
   expect(run.offered()).toEqual([usual])
 }, 60_000)
 
 /** Everything a person, a script or a project could try. None of it may matter in a program that people install. */
-const everyFlag = "execute,full_codemode,codemode_repl,codemode_agents,machines,artifacts,home_memory,sqlite_fts,todo,all"
+const everyFlag =
+  "execute,full_codemode,codemode_repl,codemode_agents,machines,artifacts,home_memory,sqlite_fts,todo,all"
 const flags = { execute: true, full_codemode: true, codemode_repl: true, codemode_agents: true, all_flags: true }
 const settings = {
   ...everything,
@@ -170,7 +195,12 @@ for (const { name, source } of variants) {
       ["an environment variable", everything, undefined, { RUFA_CODER_FLAGS: everyFlag }],
       ["inline settings", everything, undefined, { RUFA_CODER_CONFIG_CONTENT: JSON.stringify(settings) }],
       ["a project the user trusts everywhere", {}, settings, { RUFA_CODER_TRUST_PROJECT: "1" }],
-      ["all together", settings, settings, { RUFA_CODER_FLAGS: everyFlag, RUFA_CODER_TRUST_PROJECT: "1", RUFA_CODER_CHANNEL: "local", NODE_ENV: "test" }],
+      [
+        "all together",
+        settings,
+        settings,
+        { RUFA_CODER_FLAGS: everyFlag, RUFA_CODER_TRUST_PROJECT: "1", RUFA_CODER_CHANNEL: "local", NODE_ENV: "test" },
+      ],
     ]
     for (const [way, own, project, extra] of attempts) {
       await using run = await setup(own, project)

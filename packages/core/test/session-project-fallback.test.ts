@@ -309,7 +309,7 @@ describe("SessionModelRequest project header fallback", () => {
           ]),
         ).toBe(resolvedB.id)
 
-        // Local and remote produce the exact same ID for the same mixed-case remote URL (shared Project.remoteID)
+        // Git is not started on another computer, so a repository there is not told from the folder it is in.
         const workspaceID = Workspace.ID.make("wrk_shared_id")
         const remoteRoot = AbsolutePath.make("/workspace")
         const remoteSessionID = Project.ID.make(Hash.fast(`directory:${remoteRoot}`))
@@ -333,7 +333,7 @@ describe("SessionModelRequest project header fallback", () => {
             Message.user("edit remote repo"),
             ...toolStep("edit", { path: "/workspace/repo-a/src/a.ts", oldString: "a", newString: "b" }),
           ]),
-        ).toBe(resolvedA.id)
+        ).toBe(remoteSessionID)
       }),
   )
 
@@ -665,120 +665,5 @@ describe("SessionModelRequest project header fallback", () => {
       expect(yield* projectHeader(requests, session, messages)).toBe(Project.ID.make("proj_recovered"))
       expect(attempt).toBe(2)
     }),
-  )
-
-  it.effect(
-    "resolves remote workspace repos (remote -> .git/rufa-coder -> root commit) and stays no-op when already resolved",
-    () =>
-      Effect.gen(function* () {
-        const workspaceID = Workspace.ID.make("wrk_remote_all")
-        const root = AbsolutePath.make("/workspace")
-        const sessionProjectID = Project.ID.make(Hash.fast(`directory:${root}`))
-        const commitSha = "1234567890abcdef1234567890abcdef12345678"
-        const cachedProjectID = Project.ID.make("cached_repo_id_123")
-
-        const remote = makeRemoteEnv(
-          workspaceID,
-          (args) => {
-            const dir = args[1] ?? ""
-            if (dir.startsWith("/workspace/with-remote")) {
-              if (args.includes("get-url")) return { stdout: "https://github.com/example/example.git\n", exitCode: 0 }
-            }
-            if (dir.startsWith("/workspace/with-cached")) {
-              if (args.includes("get-url")) return { stdout: "", exitCode: 2 }
-              if (args.includes("--git-common-dir")) return { stdout: "/workspace/with-cached/.git\n", exitCode: 0 }
-              if (args.includes("rev-list")) return { stdout: `${commitSha}\n`, exitCode: 0 }
-            }
-            if (dir.startsWith("/workspace/root-only")) {
-              if (args.includes("get-url")) return { stdout: "", exitCode: 2 }
-              if (args.includes("--git-common-dir")) return { stdout: "/workspace/root-only/.git\n", exitCode: 0 }
-              if (args.includes("rev-list")) return { stdout: `${commitSha}\n`, exitCode: 0 }
-            }
-            return { stdout: "", exitCode: 128 }
-          },
-          {
-            "/workspace/with-cached/.git/rufa-coder": `${cachedProjectID}\n`,
-          },
-        )
-
-        const loc = {
-          ...location(Location.Ref.make({ directory: root, workspaceID })),
-          project: { id: sessionProjectID, directory: root, canonical: root },
-        }
-        const requests = yield* SessionModelRequest.Service.pipe(
-          Effect.provide(SessionModelRequest.layer),
-          Effect.provideService(Location.Service, Location.Service.of(loc)),
-          Effect.provideService(Environment.Service, Environment.Service.of(remote.env)),
-          Effect.provideService(SessionModelTransport.Service, transport),
-        )
-
-        // 1. Remote origin URL (cached across files in same dir)
-        const expectedRemote = Project.ID.make(Hash.fast("git-remote:github.com/example/example"))
-        expect(
-          yield* projectHeader(requests, makeSession(root, sessionProjectID, "ses_r1"), [
-            Message.user("edit remote repo"),
-            ...toolStep("edit", { path: "/workspace/with-remote/src/a.ts", oldString: "a", newString: "b" }),
-          ]),
-        ).toBe(expectedRemote)
-        const spawnsAfterRemote = remote.spawns.length
-        expect(
-          yield* projectHeader(requests, makeSession(root, sessionProjectID, "ses_r1b"), [
-            Message.user("edit remote repo"),
-            ...toolStep("edit", { path: "/workspace/with-remote/src/b.ts", oldString: "a", newString: "b" }),
-          ]),
-        ).toBe(expectedRemote)
-        expect(remote.spawns.length).toBe(spawnsAfterRemote)
-
-        // 2. Cached `<commonDir>/rufa-coder` takes precedence over root commit
-        expect(
-          yield* projectHeader(requests, makeSession(root, sessionProjectID, "ses_r2"), [
-            Message.user("edit cached repo"),
-            ...toolStep("edit", { path: "/workspace/with-cached/index.ts", oldString: "a", newString: "b" }),
-          ]),
-        ).toBe(cachedProjectID)
-
-        // 3. Root commit fallback when neither remote nor `<commonDir>/rufa-coder` exists
-        expect(
-          yield* projectHeader(requests, makeSession(root, sessionProjectID, "ses_r3"), [
-            Message.user("edit root-only repo"),
-            ...toolStep("edit", { path: "/workspace/root-only/index.ts", oldString: "a", newString: "b" }),
-          ]),
-        ).toBe(Project.ID.make(commitSha))
-
-        // 4. Non-git remote dir keeps session.projectID
-        expect(
-          yield* projectHeader(requests, makeSession(root, sessionProjectID, "ses_r4"), [
-            Message.user("edit plain remote dir"),
-            ...toolStep("edit", { path: "/workspace/plain/index.ts", oldString: "a", newString: "b" }),
-          ]),
-        ).toBe(sessionProjectID)
-
-        // 5. Already-resolved remote workspace project stays a no-op even with location.vcs === undefined
-        const resolvedWorkspaceID = Workspace.ID.make("wrk_remote_resolved")
-        const mainRoot = AbsolutePath.make("/workspace/main-repo")
-        const mainProjectID = Project.ID.make(Hash.fast("git-remote:github.com/owner/main-repo"))
-        const resolvedRemote = makeRemoteEnv(resolvedWorkspaceID, () => ({
-          stdout: "https://github.com/owner/other-repo.git\n",
-          exitCode: 0,
-        }))
-        const resolvedLoc = {
-          ...location(Location.Ref.make({ directory: mainRoot, workspaceID: resolvedWorkspaceID })),
-          project: { id: mainProjectID, directory: mainRoot, canonical: mainRoot },
-          vcs: undefined,
-        }
-        const resolvedRequests = yield* SessionModelRequest.Service.pipe(
-          Effect.provide(SessionModelRequest.layer),
-          Effect.provideService(Location.Service, Location.Service.of(resolvedLoc)),
-          Effect.provideService(Environment.Service, Environment.Service.of(resolvedRemote.env)),
-          Effect.provideService(SessionModelTransport.Service, transport),
-        )
-        expect(
-          yield* projectHeader(resolvedRequests, makeSession(mainRoot, mainProjectID, "ses_r5"), [
-            Message.user("read reference repo"),
-            ...toolStep("read", { path: "/workspace/ref-repo/src/index.ts" }),
-          ]),
-        ).toBe(mainProjectID)
-        expect(resolvedRemote.spawns).toHaveLength(0)
-      }),
   )
 })

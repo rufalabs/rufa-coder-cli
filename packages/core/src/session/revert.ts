@@ -67,7 +67,10 @@ export const stage = Effect.fn("SessionRevert.stage")(function* (input: {
           paths: Array.from(next.keys()),
         })
       : []
-    const kept = [...edits.kept, ...left]
+    const inside = original
+      ? yield* changedInside(database.db, input, original, [...edits.restored, ...edits.kept])
+      : []
+    const kept = [...edits.kept, ...left, ...inside]
     const revert = {
       messageID: input.messageID,
       snapshot: original,
@@ -171,11 +174,72 @@ const undoCommands = Effect.fn("SessionRevert.undoCommands")(function* (
       [...gone.keys()].map((file) => path.join(project, file)),
     )
   }
+  const lost = (yield* Effect.forEach([...gone.keys()], (file) =>
+    Effect.promise(() =>
+      fs.lstat(path.join(project, file)).then(
+        () => [],
+        () => [file as string],
+      ),
+    ),
+  )).flat()
   const now = present.size > 0 ? yield* snapshot.capture() : undefined
-  if (!now) return []
-  return (yield* Effect.forEach(present, ([from, paths]) => snapshot.diff({ from, to: now, paths }))).flatMap((files) =>
-    files.map((file) => file.file),
+  if (!now) return lost
+  const changed = (yield* Effect.forEach(present, ([from, paths]) => snapshot.diff({ from, to: now, paths }))).flatMap(
+    (files) => files.map((file) => file.file),
   )
+  return [...lost, ...changed]
+})
+
+/** What is looked at in a repository inside the project, and what is named of it. */
+const LIMIT = { entries: 20_000, named: 20 }
+
+/**
+ * What changed since the first step in repositories inside the project, such as submodules. A snapshot does not hold their
+ * files, so a change by a command stays there, and the user has to know.
+ */
+const changedInside = Effect.fn("SessionRevert.changedInside")(function* (
+  db: Database.Interface["db"],
+  input: { readonly session: SessionSchema.Info; readonly messageID: SessionMessage.ID },
+  snapshotID: Snapshot.ID,
+  undone: readonly string[],
+) {
+  const first = (yield* after(db, { sessionID: input.session.id, messageID: input.messageID })).flatMap((row) => {
+    const message = SessionHistory.decodeMessageRowSync(row)
+    return message.type === "assistant" ? [DateTime.toEpochMillis(message.time.created)] : []
+  })[0]
+  if (first === undefined) return []
+  const snapshot = yield* Snapshot.Service
+  const project = (yield* Location.Service).project.directory
+  const repositories = yield* snapshot.repositories(snapshotID)
+  const known = new Set(undone.flatMap((file) => [file, path.dirname(file)]))
+  return yield* Effect.promise(async () => {
+    const result: string[] = []
+    for (const repository of repositories) {
+      let left = LIMIT.entries
+      const found: string[] = []
+      const queue = [path.join(project, repository)]
+      for (const folder of queue) {
+        const items = await fs.readdir(folder, { withFileTypes: true }).catch(() => [])
+        for (const item of items) {
+          if (item.name === ".git" || left-- <= 0) continue
+          const file = path.join(folder, item.name)
+          const info = await fs.lstat(file).catch(() => undefined)
+          if (item.isDirectory()) queue.push(file)
+          // A folder changes when something in it is added or removed.
+          if (info && Math.max(info.mtimeMs, info.ctimeMs) >= first && !known.has(file))
+            found.push(path.relative(project, file) + (item.isDirectory() ? "/" : ""))
+        }
+      }
+      // A file says it better than the folder that it is in.
+      const files = found.filter(
+        (file) => !found.some((other) => other !== file && file.endsWith("/") && other.startsWith(file)),
+      )
+      result.push(...files.slice(0, LIMIT.named))
+      if (files.length > LIMIT.named) result.push(`${repository}/ (and ${files.length - LIMIT.named} more)`)
+      if (left < 0) result.push(`${repository}/ (too large to check, look there yourself)`)
+    }
+    return result
+  })
 })
 
 const plan = Effect.fn("SessionRevert.plan")(function* (db: Database.Interface["db"], input: BoundaryInput) {

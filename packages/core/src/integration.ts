@@ -1,5 +1,7 @@
 export * as Integration from "./integration.js"
 
+import { TrustedExecutable } from "@rufa-coder/util/trusted-executable"
+import { Rufa } from "@rufa-coder/util/rufa"
 import { makeLocationNode } from "@rufa-coder/util/effect/app-node"
 import {
   Cause,
@@ -794,6 +796,7 @@ const layer = Layer.effect(
       yield* Effect.gen(function* () {
         const handle = yield* processes.spawn(
           ChildProcess.make(method.command[0], method.command.slice(1), {
+            env: { ...Rufa.withoutSecrets, PATH: TrustedExecutable.searchPath([process.cwd()]) },
             extendEnv: true,
             stdin: "ignore",
           }),

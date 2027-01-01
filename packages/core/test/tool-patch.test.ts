@@ -22,6 +22,7 @@ import { tmpdir, withTempDir } from "./fixture/tmpdir"
 import { makeLocationNode } from "@rufa-coder/util/effect/app-node"
 import { testEffect } from "./lib/effect"
 import { permissionLayer } from "./lib/permission"
+import { seen } from "./lib/seen"
 import { toolIdentity, executeTool, registerToolPlugin, toolDefinitions } from "./lib/tool"
 
 const patchToolNode = makeLocationNode({
@@ -411,6 +412,7 @@ describe("PatchTool", () => {
         Effect.andThen(
           withTool(tmp.path, (registry) =>
             Effect.gen(function* () {
+              yield* seen(sessionID, destination)
               expect(
                 yield* executeTool(
                   registry,
@@ -942,10 +944,7 @@ describe("PatchTool", () => {
                 expect(assertions[0]).toMatchObject({
                   resources: [path.join(directory, "*").replaceAll("\\", "/")],
                   save: [path.join(repository, "*").replaceAll("\\", "/")],
-                  metadata: {
-                    filepath: target,
-                    parentDir: directory,
-                  },
+                  metadata: { paths: [target] },
                 })
                 expect(assertions[2]?.resources).toEqual([target.replaceAll("\\", "/")])
                 expect(readsBeforeEditApproval).toBe(1)
@@ -1062,7 +1061,11 @@ describe("PatchTool", () => {
                     call("*** Begin Patch\n*** Update File: link.txt\n@@\n-before\n+after\n*** End Patch"),
                   ),
                 ).toMatchObject({ status: "completed" })
-                expect(assertions.map((input) => input.action)).toEqual(["protected_edit", "edit"])
+                expect(assertions.map((input) => input.action)).toEqual([
+                  "external_directory",
+                  "protected_edit",
+                  "edit",
+                ])
                 expect(yield* Effect.promise(() => fs.readFile(target, "utf8"))).toBe("after\n")
               }),
             ),
@@ -1138,7 +1141,7 @@ describe("PatchTool", () => {
                     action: "external_directory",
                     resources: [path.join(outside.path, "*").replaceAll("\\", "/")],
                     save: [path.join(outside.path, "*").replaceAll("\\", "/")],
-                    metadata: { filepath: destination, parentDir: outside.path },
+                    metadata: { paths: [destination] },
                   },
                   { action: "protected_edit", metadata: { reason: "outside" } },
                   {
@@ -1235,6 +1238,7 @@ describe("PatchTool", () => {
         Effect.andThen(
           withTool(tmp.path, (registry) =>
             Effect.gen(function* () {
+              yield* seen(sessionID, target)
               const settled = yield* executeTool(
                 registry,
                 call("*** Begin Patch\n*** Add File: existing.txt\n+replacement\n*** End Patch"),
@@ -1260,7 +1264,7 @@ describe("PatchTool", () => {
     }),
   )
 
-  it.live("overwrites an add target that appears during permission approval", () =>
+  it.live("leaves a file alone that appears where one is added during permission approval", () =>
     withTempDir((tmp) => {
       reset()
       const target = path.join(tmp.path, "appeared.txt")
@@ -1272,8 +1276,8 @@ describe("PatchTool", () => {
               registry,
               call("*** Begin Patch\n*** Add File: appeared.txt\n+replacement\n*** End Patch"),
             ),
-          ).toMatchObject({ status: "completed" })
-          expect(yield* Effect.promise(() => fs.readFile(target, "utf8"))).toBe("replacement\n")
+          ).toMatchObject({ status: "error", error: { message: expect.stringContaining("Nothing was written") } })
+          expect(yield* Effect.promise(() => fs.readFile(target, "utf8"))).toBe("winner\n")
         }),
       )
     }),

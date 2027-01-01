@@ -838,20 +838,15 @@ describe("Environments", () => {
       yield* Effect.gen(function* () {
         const workspaces = yield* Workspace.Service
         const access = yield* FileAccess.Service
-        const saved = yield* PermissionSaved.Service
         yield* workspaces.create({ id: linuxID, provider: "fake" })
         const sessionID = SessionSchema.ID.make("ses_linux_case")
         const ctx = invocation(sessionID, "linux")
         yield* seedSession("/workspace", sessionID, [
           { action: "*", resource: "*", effect: "ask" },
           { action: "read", resource: "src/public/*", effect: "allow" },
+          { action: "external_directory", resource: "/outside/public/*", effect: "allow" },
+          { action: "read", resource: "/outside/public/*", effect: "allow" },
         ])
-        yield* saved.add({
-          projectID: Project.ID.global,
-          action: "external_directory",
-          resources: ["/outside/public/*"],
-        })
-        yield* saved.add({ projectID: Project.ID.global, action: "read", resources: ["/outside/public/*"] })
 
         expect((yield* access.authorizeRead("src/public/ok.ts", ctx)).resource).toBe("src/public/ok.ts")
         expect((yield* access.authorizeRead("/outside/public/ok.ts", ctx)).resource).toBe("/outside/public/ok.ts")

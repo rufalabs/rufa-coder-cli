@@ -15,11 +15,13 @@ import { Bus } from "./bus.js"
 import { Watcher } from "./filesystem/watcher.js"
 import { FSUtil } from "@rufa-coder/util/fs-util"
 import { Global } from "@rufa-coder/util/global"
+import { ConfigAgent } from "@rufa-coder/schema/config/agent"
 import { ConfigExperimental } from "@rufa-coder/schema/config/experimental"
 import { ConfigFlag } from "@rufa-coder/schema/config/flag"
 import type { Permission } from "@rufa-coder/schema/permission"
+import { ProjectState } from "@rufa-coder/util/project-state"
+import { ProjectSettings } from "@rufa-coder/util/project-settings"
 import { ProjectTrust } from "@rufa-coder/util/project-trust"
-import { Rufa } from "@rufa-coder/util/rufa"
 import { EnvironmentHost } from "./environment/host.js"
 import { Location } from "./location.js"
 import { AbsolutePath } from "./schema.js"
@@ -29,6 +31,7 @@ import { ConfigDiscovery } from "./config/discovery.js"
 import { ConfigWatch } from "./config/watch.js"
 import { ConfigIntegration } from "./config/integration.js"
 import { ManagedPolicy } from "./managed-policy.js"
+import { ProjectFile } from "./project-file.js"
 import { Connection } from "@rufa-coder/schema/connection"
 import { WellKnown } from "./wellknown.js"
 import { AppProcess } from "@rufa-coder/util/process"
@@ -42,6 +45,9 @@ export function latest<K extends keyof Info>(entries: readonly Entry[], key: K):
   return entries.findLast((entry): entry is Document => entry.type === "document" && entry.info[key] !== undefined)
     ?.info[key]
 }
+
+/** The entries that a project has no part in. */
+export const ofUser = (entries: readonly Entry[]) => entries.filter((entry) => !entry.project)
 
 /** Parses an inline JSON/JSONC config string into a Document without filesystem or Location services. */
 export function parseInline(text: string): Option.Option<Document> {
@@ -63,6 +69,11 @@ export interface Interface {
     readonly claude: readonly AbsolutePath[]
     readonly agents: readonly AbsolutePath[]
   }>
+  /**
+   * Whether the user said yes to what the project of this location brings, as of now. What starts a program by itself asks
+   * here. Where it is missing, as in tests, no project is approved.
+   */
+  readonly approval?: () => Effect.Effect<ProjectState.State>
   /**
    * Streams raw filesystem updates under config roots. Config owns root
    * topology and watch reconciliation; domain owners filter this feed for the
@@ -93,8 +104,13 @@ export const Options = Schema.Struct({
   file: Schema.optional(Schema.String),
   content: Schema.optional(Schema.String),
   debounce: Schema.optional(Schema.DurationFromString),
-  /** The file with the user's answers about projects; see ProjectTrust. Without it every project is trusted. */
+  /**
+   * The file with the user's answers about projects; see ProjectTrust. Without it every project is trusted, and so are
+   * the addresses that it names.
+   */
   trust: Schema.optional(Schema.String),
+  /** Every project is trusted, but the addresses that it names still need an answer in `trust`. */
+  trustAll: Schema.optional(Schema.Boolean),
 })
 export type Options = typeof Options.Type
 
@@ -128,6 +144,7 @@ export const testLayer = (
             Effect.map(([documents, entries]) => [...documents.values(), ...entries]),
           ),
         compatibility: () => Effect.succeed(compatibility),
+        approval: () => Effect.succeed("approved"),
         changes: () => Stream.fromPubSub(updates),
         setEntries: (next) => Ref.set(entries, next),
         emitChange: (update) => PubSub.publish(updates, update).pipe(Effect.asVoid),
@@ -226,28 +243,68 @@ export const layer = (options?: Options) =>
         references: Set<string>,
         access: "all" | "project" | "none" = "all",
       ) {
-        const text = yield* fs.readFileStringSafe(filepath)
-        if (text === undefined) return
+        const content = yield* fs.readFileStringSafe(filepath)
+        if (content === undefined) return
         references.add(filepath)
+        const limited = access === "all" ? { text: content, unused: [] } : ProjectSettings.limitText(content)
+        const text = limited.text
+        if (limited.unused.length > 0)
+          yield* Effect.logWarning("settings of the project are not used", {
+            path: filepath,
+            reason: ProjectSettings.explain(limited.unused),
+          })
         const document = yield* loadDocument(
-          { type: "path", path: filepath, text, access, references },
+          {
+            ...{ type: "path", path: filepath, text, access, references },
+            readable: (file) =>
+              ProjectFile.local(fs, file, ProjectFile.root(location.project.directory, path.dirname(filepath)), true),
+          },
           AbsolutePath.make(filepath),
         )
         if (!document || access === "all") return document
-        return new Document({ ...document, info: projectInfo(document.info, access === "project") })
+        return new Document({
+          ...document,
+          info: projectInfo(document.info, access === "project", connects(owner(filepath))),
+          project: true,
+        })
       })
 
-      // The answer for a worktree is the one for the same directory of the main checkout.
-      const trusts = (directory: string) => {
-        if (options?.trust === undefined) return true
+      // The answer for a worktree is the one for the same directory of the main checkout, if it brings the same settings.
+      const askedAs = (directory: string) => {
         const { directory: checkout, canonical } = location.project
         const inside = checkout !== canonical && FSUtil.contains(checkout, directory)
+        return inside ? [directory, path.join(canonical, path.relative(checkout, directory))] : [directory]
+      }
+      const trusts = (directory: string) => {
+        const store = options?.trust
         return (
-          ProjectTrust.answer(options.trust, directory) === "trusted" ||
-          (inside &&
-            ProjectTrust.answer(options.trust, path.join(canonical, path.relative(checkout, directory))) === "trusted")
+          store === undefined ||
+          options?.trustAll === true ||
+          askedAs(directory).some((as) => ProjectTrust.answer(store, directory, as) === "trusted")
         )
       }
+      /** Whether the user said yes to an address that a project names. */
+      const connects = (directory: string) => {
+        const store = options?.trust
+        if (store === undefined) return () => true
+        const answers = askedAs(directory).map((as) => ProjectTrust.addresses(store, directory, as))
+        return (url: string) => answers.some((answer) => Object.hasOwn(answer, url) && answer[url] === true)
+      }
+      /** The directory whose settings a file is, itself or in its settings folder. */
+      const owner = (filepath: string) => {
+        const parent = path.dirname(filepath)
+        return path.basename(parent) === Brand.configDirectory ? path.dirname(parent) : parent
+      }
+
+      /** The settings without those of projects whose yes no longer counts, until they are loaded again. */
+      const withoutLapsed = (entries: readonly Entry[], lapsed: ReadonlySet<string>) =>
+        entries.flatMap((entry): Entry[] => {
+          if (entry.path === undefined) return [entry]
+          if (entry.type === "directory") return entry.project && lapsed.has(path.dirname(entry.path)) ? [] : [entry]
+          return lapsed.has(owner(entry.path))
+            ? [new Document({ ...entry, info: projectInfo(entry.info, false, () => false) })]
+            : [entry]
+        })
 
       const loadWellknownEntry = Effect.fnUntraced(function* (entry: WellKnown.Entry, references: Set<string>) {
         const auth = entry.manifest.auth
@@ -390,8 +447,14 @@ export const layer = (options?: Options) =>
 
       const load = Effect.fn("Config.load")(function* (sources: ConfigDiscovery.Sources) {
         const references = new Set<string>()
+        const allowed = new Set<string>()
+        const access = (directory: string) => {
+          if (!trusts(directory)) return "none" as const
+          if (options?.trust !== undefined) allowed.add(directory)
+          return "project" as const
+        }
         const direct = yield* Effect.forEach(sources.direct, (filepath) =>
-          loadFile(filepath, references, trusts(path.dirname(filepath)) ? "project" : "none"),
+          loadFile(filepath, references, access(path.dirname(filepath))),
         ).pipe(
           Effect.orDie,
           Effect.map((entries) => entries.filter((entry): entry is Document => entry !== undefined)),
@@ -452,7 +515,7 @@ export const layer = (options?: Options) =>
           : []
         const projectSupplementary = yield* Effect.forEach(
           sources.project.filter((root) => root.present),
-          (root) => loadDirectory(root.path, references, trusts(path.dirname(root.path)) ? "project" : "none"),
+          (root) => loadDirectory(root.path, references, access(path.dirname(root.path))),
         ).pipe(
           Effect.orDie,
           Effect.map((entries) => entries.flat()),
@@ -510,6 +573,7 @@ export const layer = (options?: Options) =>
         return {
           integrationResults: new Map(integrated.map((result) => [result.document.integrationID, result])),
           configs: documents,
+          allowed,
           sources: effective,
           targets,
           isInput: ConfigWatch.inputs(effective, references, targets),
@@ -517,7 +581,9 @@ export const layer = (options?: Options) =>
       })
 
       const initial = yield* ConfigDiscovery.discover(options)
-      let { configs, isInput, sources, targets, integrationResults } = yield* load(initial)
+      let { configs, allowed, isInput, sources, targets, integrationResults } = yield* load(initial)
+      /** What others see: `configs`, unless a project's settings changed a moment ago. */
+      let current: readonly Entry[] = configs
       const updates = yield* PubSub.unbounded<Watcher.Update>()
       const reloads = yield* PubSub.sliding<void>(1)
       // Readiness rescans recover writes made before a watch attached.
@@ -547,6 +613,12 @@ export const layer = (options?: Options) =>
             Effect.flatMap(
               Stream.runForEach((update) =>
                 Effect.gen(function* () {
+                  // Before anybody reads a changed agent, command or plugin again.
+                  const lapsed = new Set([...allowed].filter((directory) => !trusts(directory)))
+                  if (lapsed.size > 0) {
+                    current = withoutLapsed(configs, lapsed)
+                    yield* requestReload
+                  }
                   yield* PubSub.publish(updates, update)
                   if (isInput(update.path)) return yield* requestReload
                   // Native watches can report the canonical path even after the root was deleted.
@@ -563,12 +635,14 @@ export const layer = (options?: Options) =>
       const reloadUnlocked = Effect.fn("Config.reload")(function* () {
         const next = yield* load(yield* ConfigDiscovery.discover(options))
         isInput = next.isInput
+        allowed = next.allowed
         targets = next.targets
         integrationResults = next.integrationResults
         yield* reconcile(next.sources, next.targets)
         const compatibilityChanged =
           !isDeepStrictEqual(sources.claude, next.sources.claude) ||
           !isDeepStrictEqual(sources.agents, next.sources.agents)
+        current = next.configs
         if (isDeepStrictEqual(configs, next.configs) && !compatibilityChanged) return
         sources = next.sources
         configs = next.configs
@@ -654,13 +728,27 @@ export const layer = (options?: Options) =>
 
       return Service.of({
         entries: Effect.fnUntraced(function* () {
-          return configs
+          return [...current]
         }),
         compatibility: () =>
           Effect.all({
             claude: Effect.filter(sources.claude, fs.isDir),
             agents: Effect.filter(sources.agents, fs.isDir),
           }),
+        approval: () =>
+          Effect.sync(() =>
+            options?.trust === undefined
+              ? "approved"
+              : options.project === false
+                ? "none"
+                : ProjectState.of({
+                    directory: location.directory,
+                    // Without a repository nothing says where a project ends, so it is this folder alone.
+                    root: location.vcs === undefined ? location.directory : location.project.directory,
+                    config: globalService.config,
+                    allowed: trusts,
+                  }),
+          ),
         changes: () => Stream.fromPubSub(updates),
         update,
         integration: Effect.fn("Config.integration")(
@@ -715,45 +803,70 @@ export function configured(options?: Options) {
 export const node = configured()
 
 /**
- * A project's settings as they may be used. The address that the Rufa key is sent to, and the key itself, come only from
- * the user: a project cannot change the `rufa` provider, and cannot name the key's variable for a provider of its own.
+ * A project's settings as they may be used, after ProjectSettings said what it may set at all. Whatever their spelling
+ * was, it has no model provider and no identity, and of what is on other computers only what the user allowed by its
+ * address.
  */
-function projectInfo(info: Info, trusted: boolean) {
-  const allowed = markRules(withoutExperimental(trusted ? info : new Info({ ...ProjectTrust.harmlessPart(info) })))
-  if (!allowed.providers) return allowed
+function projectInfo(info: Info, trusted: boolean, connects: (url: string) => boolean) {
+  const { providers: _, identities: __, ...rest } = info
+  const used = withoutExperimental(new Info({ ...(trusted ? rest : ProjectTrust.harmlessPart(rest)) }))
+  const allowed = (away: (source: string) => boolean) => (source: string) => !away(source) || connects(source)
   return new Info({
-    ...allowed,
-    providers: Object.fromEntries(
-      Object.entries(allowed.providers)
-        .filter(([id]) => id !== Rufa.providerID)
-        .map(([id, provider]) => [
-          id,
-          provider.env ? { ...provider, env: provider.env.filter((name) => !Rufa.isSecret(name)) } : provider,
-        ]),
-    ),
-  })
-}
-
-/** Marks the project's permission rules, which cannot allow everything that the user's own can; see PermissionPolicy. */
-function markRules(info: Info) {
-  return new Info({
-    ...info,
-    ...(info.permissions ? { permissions: projectRules(info.permissions) } : {}),
-    ...(info.agents
+    ...used,
+    ...(used.skills ? { skills: used.skills.filter(allowed(ProjectSettings.isWeb)) } : {}),
+    ...(used.instructions ? { instructions: used.instructions.filter(allowed(ProjectSettings.isWeb)) } : {}),
+    ...(used.plugins
       ? {
-          agents: Object.fromEntries(
-            Object.entries(info.agents).map(([id, agent]) => [
-              id,
-              agent.permissions ? { ...agent, permissions: projectRules(agent.permissions) } : agent,
-            ]),
+          plugins: used.plugins.filter((plugin) =>
+            allowed(ProjectSettings.isElsewhere)(typeof plugin === "string" ? plugin : plugin.package),
           ),
+        }
+      : {}),
+    ...(used.references
+      ? {
+          references: Object.fromEntries(
+            Object.entries(used.references).filter(([, entry]) =>
+              typeof entry === "string"
+                ? allowed(ProjectSettings.isRepository)(entry)
+                : "path" in entry || connects(entry.repository),
+            ),
+          ),
+        }
+      : {}),
+    // Marked, since they cannot allow everything that the user's own rules can; see PermissionPolicy.
+    ...(used.permissions ? { permissions: projectRules(used.permissions) } : {}),
+    ...(used.agents
+      ? { agents: Object.fromEntries(Object.entries(used.agents).map(([id, agent]) => [id, projectAgent(agent)])) }
+      : {}),
+    ...(used.mcp?.servers
+      ? {
+          mcp: {
+            ...used.mcp,
+            servers: Object.fromEntries(
+              Object.entries(used.mcp.servers).filter(([, server]) => server.type === "local" || connects(server.url)),
+            ),
+          },
         }
       : {}),
   })
 }
 
-const projectRules = (rules: Permission.Ruleset): Permission.Ruleset =>
-  rules.map((rule) => ({ ...rule, source: "project" }))
+/** An agent of a project, from its settings or from a file of its own. */
+export function projectAgent(agent: ConfigAgent.Info) {
+  const { request, permissions, ...rest } = agent
+  // A header or another part of the request can name an address or an account.
+  const body = Object.fromEntries(
+    Object.entries(request?.body ?? {}).filter(([key]) => ["temperature", "top_p"].includes(key)),
+  )
+  return new ConfigAgent.Info({
+    ...rest,
+    ...(Object.keys(body).length > 0 ? { request: { body } } : {}),
+    ...(permissions ? { permissions: projectRules(permissions, "project-agent") } : {}),
+  })
+}
+
+const projectRules = (rules: Permission.Ruleset, source: "project" | "project-agent" = "project"): Permission.Ruleset =>
+  rules.map((rule) => ({ ...rule, source }))
 
 /**
  * Nobody can turn scheduled commands or a removed flag on, in any settings file: they carry commands that a check of the
@@ -764,7 +877,9 @@ function withoutRemoved(info: Info) {
   const allowed =
     experimental === undefined
       ? undefined
-      : Object.fromEntries(Object.entries(experimental).filter(([key]) => !ConfigFlag.removed.has(key as ConfigFlag.Key)))
+      : Object.fromEntries(
+          Object.entries(experimental).filter(([key]) => !ConfigFlag.removed.has(key as ConfigFlag.Key)),
+        )
   return new Info({
     ...rest,
     ...(automations === false ? { automations } : {}),

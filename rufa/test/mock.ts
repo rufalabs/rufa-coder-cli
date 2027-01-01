@@ -75,7 +75,10 @@ function completion(body: any, options: MockOptions) {
   const compacted = JSON.stringify(body.messages).includes("MOCK SUMMARY")
   const promptTokens = compacted ? 10 : (options.promptTokens ?? 10)
   const answered = body.messages.some((message: any) => message.role === "tool")
-  const since = body.messages.findLastIndex((message: any) => message.role === "user")
+  // A picture that a tool returned comes as a message of the user right after the tool's.
+  const since = body.messages.findLastIndex(
+    (message: any, index: number) => message.role === "user" && body.messages[index - 1]?.role !== "tool",
+  )
   const calls =
     typeof options.calls === "function" ? options.calls(JSON.stringify(body.messages[since] ?? "")) : options.calls
   const next = calls?.[body.messages.slice(since).filter((message: any) => message.role === "tool").length]

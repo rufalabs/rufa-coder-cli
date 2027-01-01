@@ -95,6 +95,7 @@ export const make = Effect.fnUntraced(function* (input: {
   const backgrounds = new WeakMap<Attached, Background>()
   const listeners = new Set<Map<string, number>>()
   const seen = new WeakSet<object>()
+  const allowed: ACPPermission.Allowed = new Map()
 
   const open = Effect.fnUntraced(function* (
     attached: Attached,
@@ -254,6 +255,7 @@ export const make = Effect.fnUntraced(function* (input: {
         )
       case "PermissionAsk": {
         const permission = {
+          allowed,
           client: input.client,
           connection: input.connection,
           event: output.event,

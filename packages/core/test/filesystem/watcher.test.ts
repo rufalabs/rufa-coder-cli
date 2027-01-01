@@ -886,7 +886,7 @@ function provide(
 function withTmp<A, E, R>(
   f: (directory: string, vcs?: Location.Interface["vcs"]) => Effect.Effect<A, E, R>,
   options?: {
-    vcs?: "git" | "hg"
+    vcs?: "git"
     init?: (directory: string) => Promise<void>
     watcher?: Layer.Layer<Watcher.Service>
     config?: Layer.Layer<Config.Service>
@@ -897,10 +897,6 @@ function withTmp<A, E, R>(
   return Effect.acquireRelease(
     Effect.promise(async () => {
       const tmp = await tmpdir()
-      if (options?.vcs === "hg") {
-        await fs.mkdir(path.join(tmp.path, ".hg"))
-        return { tmp, vcs: { type: "hg" as const, store: AbsolutePath.make(path.join(tmp.path, ".hg")) } }
-      }
       if (options?.vcs !== "git") return { tmp, vcs: undefined }
       await initRepo(tmp.path)
       await options.init?.(tmp.path)
@@ -944,29 +940,6 @@ describe("LocationWatcher subscriptions", () => {
           expect(subscriptions).toEqual([{ path: path.join(directory, ".git", "HEAD"), type: "file" }])
         }),
       { vcs: "git", watcher },
-    )
-  })
-
-  it.live("watches only exact Hg branch metadata", () => {
-    const subscriptions: Watcher.WatchInput[] = []
-    const watcher = Layer.succeed(
-      Watcher.Service,
-      Watcher.Service.of({
-        subscribe: (input) => Effect.sync(() => subscriptions.push(input)).pipe(Effect.as(Stream.empty)),
-      }),
-    )
-    return withTmp(
-      (directory) =>
-        Effect.gen(function* () {
-          yield* LocationWatcher.Service
-          yield* Effect.sync(() => subscriptions.length).pipe(
-            Effect.filterOrFail((count) => count > 0),
-            Effect.retry(Schedule.spaced("10 millis")),
-          )
-          yield* Effect.sleep("10 millis")
-          expect(subscriptions).toEqual([{ path: path.join(directory, ".hg", "branch"), type: "file" }])
-        }),
-      { vcs: "hg", watcher },
     )
   })
 
@@ -1053,9 +1026,9 @@ describe("LocationWatcher subscriptions", () => {
             const policy = yield* LocationWatcherPolicy.Service
             yield* Deferred.await(discovering)
             const update = yield* policy
-              .transform((editor) => editor.add([".hg"]))
+              .transform((editor) => editor.add([".git"]))
               .pipe(Effect.forkScoped({ startImmediately: true }))
-            expect(policy.current()).toEqual([".hg"])
+            expect(policy.current()).toEqual([".git"])
             yield* Deferred.succeed(release, undefined)
             const registration = yield* Fiber.join(update)
             expect(subscriptions).toEqual([])
@@ -1063,11 +1036,11 @@ describe("LocationWatcher subscriptions", () => {
             yield* registration.dispose
             yield* Deferred.await(subscribed)
             yield* policy.reload()
-            expect(subscriptions).toEqual([{ path: path.join(directory, ".hg", "branch"), type: "file" }])
+            expect(subscriptions).toEqual([{ path: path.join(directory, ".git", "HEAD"), type: "file" }])
             expect(released).toBe(0)
           }),
         {
-          vcs: "hg",
+          vcs: "git",
           replacements: [
             Plugin.node.replace(Layer.mock(Plugin.Service, { awaitActivation: Effect.void })),
             FSUtil.node.replace(
@@ -1284,37 +1257,4 @@ describeNative("LocationWatcher", () => {
       ),
     )
   })
-
-  it.live("publishes .hg/branch events", () =>
-    Effect.gen(function* () {
-      const started = yield* Deferred.make<string>()
-      const watcher = Layer.effect(
-        Watcher.Service,
-        Effect.gen(function* () {
-          const service = yield* Watcher.Service
-          return Watcher.Service.of({
-            subscribe: (input, onReady) =>
-              service.subscribe(
-                input,
-                Deferred.succeed(started, input.path).pipe(Effect.andThen(onReady ?? Effect.void)),
-              ),
-          })
-        }),
-      ).pipe(Layer.provide(AppNodeBuilder.build(Watcher.node)))
-      return yield* withTmp(
-        (directory) =>
-          Effect.gen(function* () {
-            const fs = yield* FSUtil.Service
-            const branch = path.join(directory, ".hg", "branch")
-            // Use the actual acquisition barrier, not a probe write whose event
-            // callback can race the next write in Bun's filesystem watcher.
-            expect(yield* Deferred.await(started)).toBe(branch)
-            expect(
-              yield* nextUpdate((event) => event.file === branch, fs.writeFileString(branch, "feature\n")),
-            ).toMatchObject({ file: branch })
-          }),
-        { vcs: "hg", watcher },
-      )
-    }),
-  )
 })

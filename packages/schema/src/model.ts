@@ -42,6 +42,17 @@ export const Ref = Schema.Struct({
       },
     })),
   )
+/**
+ * The model to use when a project names one: its own only in place of another one of the same provider. Who gets the
+ * conversation is for the user to say.
+ */
+export function suggested<
+  Base extends { readonly providerID: string },
+  Suggested extends { readonly providerID: string },
+>(base: Base | undefined, suggestion: Suggested | undefined): Base | Suggested | undefined {
+  return suggestion && base?.providerID === suggestion.providerID ? suggestion : base
+}
+
 export interface Ref extends Schema.Schema.Type<typeof Ref> {}
 
 export { Compatibility, MaxTokensField, MediaInput, ReasoningField }

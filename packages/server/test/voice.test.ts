@@ -216,7 +216,7 @@ const waitForVoiceModel = (
     return undefined
   })
 
-it.live("discovers realtime models from project config via the directory header", () =>
+it.live("discovers realtime models from the user's config, and none from a project's", () =>
   Effect.gen(function* () {
     const prevOpenai = process.env.OPENAI_API_KEY
     process.env.OPENAI_API_KEY = "test-openai-key"
@@ -227,23 +227,27 @@ it.live("discovers realtime models from project config via the directory header"
       }),
     )
 
-    // The global config has no realtime models; the project's .rufa-coder/rufa-coder.json defines one.
+    // First only the project's .rufa-coder/rufa-coder.json defines one. It cannot say where the voice goes.
     const tmpProject = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("rufa-coder-voice-project-")))
     const emptyGlobal = path.join(tmpProject.path, "global")
     const workspace = path.join(tmpProject.path, "workspace")
     yield* Effect.promise(() => fs.mkdir(emptyGlobal, { recursive: true }))
     yield* Effect.promise(() => fs.mkdir(path.join(workspace, ".rufa-coder"), { recursive: true }))
     yield* Effect.promise(() => fs.writeFile(path.join(workspace, ".rufa-coder", "rufa-coder.json"), liveModelConfig))
-    const projectHandler = yield* ServerFetch.make({
-      database: { path: ":memory:" },
-      config: { directory: emptyGlobal },
-      fs: { filewatcher: false },
-      models: { fetch: false },
+    const found = Effect.fnUntraced(function* () {
+      const handler = yield* ServerFetch.make({
+        database: { path: ":memory:" },
+        config: { directory: emptyGlobal },
+        fs: { filewatcher: false },
+        models: { fetch: false },
+      })
+      return yield* waitForVoiceModel(handler, "openai/jeff-live", {
+        "x-rufa-coder-directory": encodeURIComponent(workspace),
+      })
     })
-    const fromProject = yield* waitForVoiceModel(projectHandler, "openai/jeff-live", {
-      "x-rufa-coder-directory": encodeURIComponent(workspace),
-    })
-    expect(fromProject).toEqual({
+    expect(yield* found()).toBeUndefined()
+    yield* Effect.promise(() => fs.writeFile(path.join(emptyGlobal, "rufa-coder.json"), liveModelConfig))
+    expect(yield* found()).toEqual({
       default: "openai/jeff-live",
       match: {
         model: "openai/jeff-live",

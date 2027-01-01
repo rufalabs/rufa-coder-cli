@@ -61,7 +61,7 @@ describe("Location", () => {
     }),
   )
 
-  it.effect("resolves git project identity inside a connected remote workspace", () =>
+  it.effect("starts no git in a connected remote workspace", () =>
     Effect.gen(function* () {
       const remoteRef = { directory: AbsolutePath.make("/workspace/repo/packages/app"), workspaceID }
       const spawner = ChildProcessSpawner.make((command) => {
@@ -107,9 +107,9 @@ describe("Location", () => {
       expect(location.directory).toBe(remoteRef.directory)
       expect(location.workspaceID).toBe(workspaceID)
       expect(location.project).toEqual({
-        id: Project.ID.make(Hash.fast("git-remote:github.com/owner/repo")),
-        directory: AbsolutePath.make("/workspace/repo"),
-        canonical: AbsolutePath.make("/workspace/repo"),
+        id: Project.ID.make(Hash.fast(`directory:${remoteRef.directory}`)),
+        directory: remoteRef.directory,
+        canonical: remoteRef.directory,
       })
       expect(location.vcs).toBeUndefined()
     }),

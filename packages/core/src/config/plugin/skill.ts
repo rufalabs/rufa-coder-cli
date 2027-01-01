@@ -10,6 +10,7 @@ import { Effect, FiberMap, PubSub, Semaphore, Stream } from "effect"
 import { Config } from "../../config.js"
 import { Watcher } from "../../filesystem/watcher.js"
 import { Location } from "../../location.js"
+import { ProjectFile } from "../../project-file.js"
 import { AbsolutePath } from "../../schema.js"
 import { Skill } from "../../skill.js"
 import { SkillDiscovery } from "../../skill/discovery.js"
@@ -113,8 +114,9 @@ export const Plugin = define({
     const fs = yield* FSUtil.Service
     const global = yield* Global.Service
     const location = yield* Location.Service
-    const loaded: { sources: Source[]; skills: Skill.Info[]; complete: boolean } = {
+    const loaded: { sources: Source[]; projects: Map<string, string>; skills: Skill.Info[]; complete: boolean } = {
       sources: [],
+      projects: new Map(),
       skills: [],
       complete: false,
     }
@@ -152,17 +154,40 @@ export const Plugin = define({
 
     function resolve(entries: Entry[]) {
       const result: Source[] = []
-      const add = (source: Source) => {
+      // The folder that the files of a source must be in, when only a project's settings bring it.
+      const projects = new Map<string, string>()
+      const add = (source: Source, project?: string) => {
+        const key = Skill.Source.key(source)
+        if (project === undefined) projects.delete(key)
         if (result.some((item) => Skill.Source.equals(item, source))) return
+        if (project !== undefined) projects.set(key, project)
         result.push(source)
       }
-      const directories = entries.flatMap((entry) => (entry.type === "directory" ? [entry.path] : []))
-      const items = entries.flatMap((entry) => (entry.type === "document" ? (entry.info.skills ?? []) : []))
-      for (const directory of directories) {
-        add(Skill.DirectorySource.make({ type: "directory", path: AbsolutePath.make(path.join(directory, "skill")) }))
-        add(Skill.DirectorySource.make({ type: "directory", path: AbsolutePath.make(path.join(directory, "skills")) }))
+      const root = (entry: Entry) =>
+        entry.project && entry.path
+          ? ProjectFile.root(
+              location.project.directory,
+              entry.type === "directory" ? entry.path : path.dirname(entry.path),
+            )
+          : undefined
+      const directories = entries.flatMap((entry) =>
+        entry.type === "directory" ? [{ directory: entry.path, project: root(entry) }] : [],
+      )
+      // A project names its folders from where its settings are, so that a folder of the same name further down, where the
+      // session may have started, is not taken for one that the user allowed.
+      const items = entries.flatMap((entry) => {
+        if (entry.type !== "document") return []
+        const base = entry.project && entry.path ? ProjectFile.owner(path.dirname(entry.path)) : location.directory
+        return (entry.info.skills ?? []).map((item) => ({ item, base, project: root(entry) }))
+      })
+      for (const { directory, project } of directories) {
+        for (const name of ["skill", "skills"])
+          add(
+            Skill.DirectorySource.make({ type: "directory", path: AbsolutePath.make(path.join(directory, name)) }),
+            project,
+          )
       }
-      for (const item of items) {
+      for (const { item, base, project } of items) {
         if (URL.canParse(item) && /^(https?:)$/.test(new URL(item).protocol)) {
           add(Skill.UrlSource.make({ type: "url", url: item }))
           continue
@@ -171,11 +196,12 @@ export const Plugin = define({
         add(
           Skill.DirectorySource.make({
             type: "directory",
-            path: AbsolutePath.make(path.isAbsolute(expanded) ? expanded : path.join(location.directory, expanded)),
+            path: AbsolutePath.make(path.isAbsolute(expanded) ? expanded : path.join(base, expanded)),
           }),
+          project,
         )
       }
-      return result
+      return { sources: result, projects }
     }
 
     const load = Effect.fn("ConfigSkillPlugin.load")(function* (source: Source) {
@@ -194,8 +220,10 @@ export const Plugin = define({
       if (source.type === "url" && directories.length === 0) loaded.complete = false
       const roots = (yield* Effect.forEach(directories, watchDirectory)).flat()
       const skills: Skill.Info[] = []
+      const project = source.type === "directory" ? loaded.projects.get(Skill.Source.key(source)) : undefined
       for (const directory of directories) {
         for (const filepath of yield* SkillScan.scan(directory)) {
+          if (project !== undefined && !(yield* ProjectFile.local(fs, filepath, project, true))) continue
           const resolved = yield* fs.realPath(filepath).pipe(Effect.orElseSucceed(() => filepath))
           if (!roots.some((root) => FSUtil.contains(root, resolved))) yield* sources.watch(resolved, "file")
           const content = yield* fs.readFileStringSafe(filepath).pipe(Effect.orElseSucceed(() => undefined))
@@ -227,8 +255,9 @@ export const Plugin = define({
         // watched, so skip it unless the last rescan left a remote source unloaded.
         if (!file) {
           const next = resolve(yield* config.entries())
-          if (loaded.complete && isDeepStrictEqual(loaded.sources, next)) return false
-          loaded.sources = next
+          if (loaded.complete && isDeepStrictEqual({ sources: loaded.sources, projects: loaded.projects }, next))
+            return false
+          Object.assign(loaded, next)
         }
         loaded.complete = true
         const skills = new Map<Skill.ID, Skill.Info>()
@@ -275,6 +304,7 @@ export const CompatibilityPlugin = define({
   effect: Effect.fn(function* (ctx) {
     const config = yield* Config.Service
     const fs = yield* FSUtil.Service
+    const location = yield* Location.Service
     const sources = yield* sourceWatches()
     const skills: Skill.Info[] = []
     const compatibility = () =>
@@ -292,6 +322,8 @@ export const CompatibilityPlugin = define({
               if (!resolved) continue
               yield* sources.watch(resolved, "directory")
               for (const filepath of yield* SkillScan.scan(resolved)) {
+                const named = path.join(directory, path.relative(resolved, filepath))
+                if (!(yield* ProjectFile.local(fs, named, location.project.directory))) continue
                 const content = yield* fs.readFileStringSafe(filepath).pipe(Effect.orElseSucceed(() => undefined))
                 if (!content) continue
                 const parsed = SkillFile.parse(resolved, filepath, content)

@@ -297,6 +297,8 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
             default: {
               get: editor.default.get,
               set: (providerID, modelID) => editor.default.set(Provider.ID.make(providerID), Model.ID.make(modelID)),
+              suggest: (providerID, modelID) =>
+                editor.default.suggest(Provider.ID.make(providerID), Model.ID.make(modelID)),
             },
             provider: {
               list: editor.provider.list,

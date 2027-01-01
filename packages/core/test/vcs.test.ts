@@ -1359,7 +1359,7 @@ describe.concurrent("Vcs", () => {
         const git = yield* Git.Service
         const repository = yield* git.repo.discover(AbsolutePath.make(directory))
         if (!repository) throw new Error("Expected Git repository")
-        const linked = yield* git.worktree.create({
+        const { repository: linked } = yield* git.worktree.create({
           repository,
           directory: AbsolutePath.make(path.join(directory, "linked")),
           ref: "origin/v2",
@@ -1386,14 +1386,14 @@ describe.concurrent("Vcs", () => {
         expect(
           yield* Effect.promise(() => Bun.file(path.join(linked.gitDirectory, "rufa-coder-review.json")).exists()),
         ).toBeFalse()
-        const fromHead = yield* git.worktree.create({
+        const { repository: fromHead } = yield* git.worktree.create({
           repository,
           directory: AbsolutePath.make(path.join(directory, "from-head")),
         })
         expect(
           yield* Effect.promise(() => Bun.file(path.join(fromHead.gitDirectory, "rufa-coder-review.json")).exists()),
         ).toBeFalse()
-        const detached = yield* git.worktree.create({
+        const { repository: detached } = yield* git.worktree.create({
           repository: fromHead,
           directory: AbsolutePath.make(path.join(directory, "detached-source")),
         })

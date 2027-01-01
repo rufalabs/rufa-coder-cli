@@ -92,6 +92,11 @@ const layer = Layer.effect(
       pull: Effect.fn("SkillDiscovery.pull")(function* (url) {
         const base = url.endsWith("/") ? url : `${url}/`
         const source = new URL(base)
+        // A skill tells the model what to do, so nobody on the way may change it.
+        if (source.protocol !== "https:" && !["127.0.0.1", "[::1]", "localhost"].includes(source.hostname)) {
+          yield* Effect.logWarning("skills not loaded: the address must start with https://", { url })
+          return []
+        }
         const index = new URL("index.json", source).href
         const data = yield* HttpClientRequest.get(index).pipe(
           HttpClientRequest.acceptJson,

@@ -103,12 +103,17 @@ export async function runNonInteractivePrompt(input: Input) {
 
   const replyPermission = async (request: PermissionRequest) => {
     const approve = input.auto && request.metadata?.required !== true
-    if (!approve)
+    if (!approve) {
+      const { command, folder, notice } = request.metadata ?? {}
+      const shell = request.action === "shell" && typeof command === "string"
       UI.println(
         UI.Style.TEXT_WARNING_BOLD + "!",
         UI.Style.TEXT_NORMAL +
-          `permission requested: ${request.action} (${request.resources.join(", ")}); auto-rejecting`,
+          `permission requested: ${request.action} (${shell ? command : request.resources.join(", ")})` +
+          `${shell ? ` in ${String(folder)}` : ""}; auto-rejecting. It did not run, because nobody can answer here.` +
+          (typeof notice === "string" ? ` ${notice}` : ""),
       )
+    }
     await input.client.permission
       .reply({
         sessionID: request.sessionID,
@@ -172,6 +177,11 @@ export async function runNonInteractivePrompt(input: Input) {
       }
       if (event.type === "form.created") {
         if (await ownsForm(event.data.form, event.location)) await cancelForm(event.data.form)
+        continue
+      }
+      // What the window shows for a moment, such as why no formatter ran. Not in the output that programs read.
+      if (event.type === "tui.toast.show" && event.data.variant === "warning") {
+        if (event.location?.directory === input.location.directory) UI.println(event.data.message)
         continue
       }
       if (!("sessionID" in event.data)) continue

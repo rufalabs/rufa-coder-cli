@@ -1,5 +1,6 @@
 export * as Ripgrep from "./ripgrep.js"
 
+import { TrustedExecutable } from "@rufa-coder/util/trusted-executable"
 import { Context, Effect, Fiber, Layer, Schema, Stream } from "effect"
 import { ChildProcess } from "effect/process"
 import { Entry, Match } from "@rufa-coder/schema/filesystem"
@@ -192,7 +193,12 @@ const layer = Layer.effect(
                   Effect.mapError((cause) => failure(`Unable to resolve ripgrep on ${input.environment.id}`, cause)),
                 )
           const handle = yield* input.environment.spawner.spawn(
-            ChildProcess.make(command, input.args, { cwd: input.cwd, extendEnv: true, stdin: "ignore" }),
+            ChildProcess.make(command, input.args, {
+              cwd: input.cwd,
+              ...(input.environment.local ? { env: TrustedExecutable.environment([input.cwd]) } : {}),
+              extendEnv: true,
+              stdin: "ignore",
+            }),
           )
           const stderrFiber = yield* collectStream(handle.stderr, ERROR_BYTES).pipe(
             Effect.map((output) => output.buffer.toString("utf8")),

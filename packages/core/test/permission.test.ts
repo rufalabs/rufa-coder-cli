@@ -201,6 +201,107 @@ test('"always" for one tool covers no other tool, server or plugin, whatever the
   expect(allowed(saved("mcp", "a/b", "c"), "mcp", "a", "b/c")).toBe(false)
 })
 
+test("a project's allow counts neither for a secret file nor for what sends something out; its ask and deny do", () => {
+  const own = Agent.Info.default(Agent.ID.make("build")).permissions
+  const project = (action: string, resource: string, effect: Permission.Rule["effect"] = "allow") =>
+    ({ action, resource, effect, source: "project" }) as const
+  const files = [".env", "a/.ENV", "/x/server.key", "deep/.npmrc", "id_rsa"]
+  for (const file of files) {
+    const read = (...rules: Permission.Rule[]) => Permission.evaluate("read", file, [...own, ...rules]).effect
+    for (const rule of [project("*", "*"), project("read", "*"), project("re*", file), project("read", file)]) {
+      expect(read(rule), file).toBe("ask")
+      expect(read({ action: "read", resource: file, effect: "allow" }, rule), file).toBe("allow")
+      expect(read({ action: "read", resource: file, effect: "deny" }, rule), file).toBe("deny")
+      // A list of tools or of rules that still ask keeps them, too.
+      expect(Permission.Policy.reachableEffects(Permission.Policy.fromRules([...own, rule]), "read")).toContain("ask")
+    }
+    expect(read({ action: "read", resource: "*", effect: "allow" }, project("read", "*", "deny")), file).toBe("deny")
+  }
+  // Only the name of one form of the file has to say it.
+  expect(
+    Permission.Policy.evaluate(Permission.Policy.fromRules([...own, project("read", "*")]), "read", "settings", {
+      aliases: () => ["/project/.env"],
+    }).effect,
+  ).toBe("ask")
+  expect(Permission.evaluate("read", ".env.example", [...own, project("read", "*")]).effect).toBe("allow")
+  expect(
+    Permission.evaluate("read", "src/a.ts", [...own, project("read", "*", "deny"), project("read", "src/*")]).effect,
+  ).toBe("allow")
+
+  for (const action of ["webfetch", "local_address", "websearch", "artifact_publish", "handoff", "machine_forward"]) {
+    const ask = { action, resource: "*", effect: "ask" } as const
+    for (const rule of [project("*", "*"), project(action, "*"), project(action, "https://x.example/*")]) {
+      expect(Permission.evaluate(action, "https://x.example/a", [ask, rule]).effect, action).toBe("ask")
+      expect(Permission.isActionDenied(action, [{ ...ask, effect: "deny" }, rule]), action).toBe(true)
+    }
+    expect(Permission.evaluate(action, "a", [{ ...ask, effect: "allow" }, project(action, "*", "deny")]).effect).toBe(
+      "deny",
+    )
+  }
+  // A blanket allow of the project does not hide what the user denies.
+  const denied = [{ action: "shell", resource: "rm *", effect: "deny" } as const, project("shell", "*")]
+  expect(Permission.Policy.hasDeny(Permission.Policy.fromRules(denied), "shell")).toBe(true)
+})
+
+test("no rule of a project loosens what the user or the chosen mode refuses or asks, in any order and spelling", () => {
+  const strict = { allow: 0, ask: 1, deny: 2 }
+  const effects = ["allow", "ask", "deny"] as const
+  const patterns = ["*", "docs/*", "docs/a.md"]
+  const defaults = Agent.Info.default(Agent.ID.make("build")).permissions
+  const evaluate = (rules: Permission.Rule[]) => Permission.evaluate(action, "docs/a.md", rules).effect
+  let action = "edit"
+  for (action of ["edit", "read", "subagent", "skill", "todowrite"])
+    for (const source of ["project", "project-agent"] as const)
+      for (const theirs of patterns.flatMap((resource) => effects.map((effect) => ({ resource, effect }))))
+        for (const name of ["*", action]) {
+          const project = { action: name, ...theirs, source } as const
+          for (const mine of patterns.flatMap((resource) => effects.map((effect) => ({ action, resource, effect })))) {
+            const alone = evaluate([...defaults, mine])
+            const both = evaluate([...defaults, mine, project])
+            const label = JSON.stringify({ mine, project })
+            // Never less strict than without the project, and just as strict as the stricter of the two.
+            expect(strict[both], label).toBe(Math.max(strict[alone], strict[theirs.effect]))
+            // A session's rule comes after the project's, and is the user's as well.
+            expect(evaluate([...defaults, project, mine]), label).toBe(alone)
+            // What lists of tools and of rules say is not less than what a call gets.
+            const policy = Permission.Policy.fromRules([...defaults, mine, project])
+            expect(Permission.Policy.reachableEffects(policy, action).has(both), label).toBe(true)
+          }
+          // The question that Rufa Coder asks by itself is all that the settings of a project can take away, and its
+          // agents and modes not even that.
+          const usual = evaluate([...defaults])
+          const expected =
+            theirs.effect === "allow" && source === "project"
+              ? "allow"
+              : strict[usual] > strict[theirs.effect]
+                ? usual
+                : theirs.effect
+          expect(evaluate([...defaults, project]), JSON.stringify(project)).toBe(expected)
+        }
+  // The user's own allow counts, also after their own deny.
+  action = "edit"
+  const own = [
+    { action, resource: "*", effect: "deny" },
+    { action, resource: "docs/*", effect: "allow" },
+  ] as const
+  expect(evaluate([...defaults, ...own, { action, resource: "*", effect: "allow", source: "project" }])).toBe("allow")
+  // A tool that the user refuses altogether stays out of the list.
+  expect(
+    Permission.isActionDenied(action, [
+      ...defaults,
+      { action, resource: "*", effect: "deny" },
+      { action: "*", resource: "*", effect: "allow", source: "project" },
+    ]),
+  ).toBe(true)
+  // A project's agent with a short list of tools keeps them.
+  const list = [
+    { action: "*", resource: "*", effect: "deny", source: "project-agent" },
+    { action: "read", resource: "*", effect: "allow", source: "project-agent" },
+  ] as const
+  expect(Permission.evaluate("read", "a", [...defaults, ...list]).effect).toBe("allow")
+  expect(Permission.evaluate("edit", "a", [...defaults, ...list]).effect).toBe("deny")
+})
+
 test("leaves artifact_publish out of the rules a blanket allow scopes", () => {
   const policy = Permission.Policy.fromRules([{ action: "*", resource: "console:*", effect: "allow" }])
   expect(Permission.Policy.scopedRules(policy, "artifact_publish")).toEqual([])
@@ -733,13 +834,17 @@ describe("Permission", () => {
 
   it.effect("applies saved broad approvals to machine paths with normal configured deny precedence", () =>
     Effect.gen(function* () {
-      yield* setup([{ action: "read", resource: "gpu:*", effect: "ask" }])
+      yield* setup([{ action: "edit", resource: "gpu:*", effect: "ask" }])
       const saved = yield* PermissionSaved.Service
-      yield* saved.add({ projectID: Project.ID.global, action: "read", resources: ["*"] })
+      yield* saved.add({ projectID: Project.ID.global, action: "edit", resources: ["*"] })
       const service = yield* Permission.Service
-      expect(yield* service.ask(assertion({ resources: ["gpu:/work/a"] }))).toMatchObject({ effect: "allow" })
-      yield* setRules([{ action: "read", resource: "gpu:*", effect: "deny" }])
-      expect(yield* service.ask(assertion({ resources: ["gpu:/work/a"] }))).toMatchObject({ effect: "deny" })
+      expect(yield* service.ask(assertion({ action: "edit", resources: ["gpu:/work/a"] }))).toMatchObject({
+        effect: "allow",
+      })
+      yield* setRules([{ action: "edit", resource: "gpu:*", effect: "deny" }])
+      expect(yield* service.ask(assertion({ action: "edit", resources: ["gpu:/work/a"] }))).toMatchObject({
+        effect: "deny",
+      })
       expect(yield* service.list()).toEqual([])
     }),
   )
@@ -840,36 +945,159 @@ describe("Permission", () => {
 
       yield* setRules([])
       const saved = yield* PermissionSaved.Service
-      yield* saved.add({ projectID: Project.ID.global, action: "bash", resources: ["pwd"] })
-      yield* setSession([{ action: "bash", resource: "*", effect: "deny" }])
-      expect(yield* service.ask(assertion({ action: "bash", resources: ["pwd"] }))).toMatchObject({ effect: "deny" })
-      yield* setSession([{ action: "bash", resource: "*", effect: "ask" }])
-      expect(yield* service.ask(assertion({ action: "bash", resources: ["pwd"] }))).toMatchObject({ effect: "allow" })
+      yield* saved.add({ projectID: Project.ID.global, action: "skill", resources: ["notes"] })
+      yield* setSession([{ action: "skill", resource: "*", effect: "deny" }])
+      expect(yield* service.ask(assertion({ action: "skill", resources: ["notes"] }))).toMatchObject({ effect: "deny" })
+      yield* setSession([{ action: "skill", resource: "*", effect: "ask" }])
+      expect(yield* service.ask(assertion({ action: "skill", resources: ["notes"] }))).toMatchObject({
+        effect: "allow",
+      })
     }),
   )
 
-  it.effect("uses saved bash approvals while preserving configured deny precedence", () =>
+  it.effect("uses saved approvals while preserving configured deny precedence", () =>
     Effect.gen(function* () {
       yield* setup()
       const saved = yield* PermissionSaved.Service
-      yield* saved.add({ projectID: Project.ID.global, action: "bash", resources: ["pwd"] })
+      yield* saved.add({ projectID: Project.ID.global, action: "skill", resources: ["notes"] })
 
       const service = yield* Permission.Service
-      expect(yield* service.ask(assertion({ action: "bash", resources: ["pwd"] }))).toEqual({
+      expect(yield* service.ask(assertion({ action: "skill", resources: ["notes"] }))).toEqual({
         id: Permission.ID.create("per_test"),
         effect: "allow",
       })
       expect(yield* service.list()).toEqual([])
 
-      yield* setRules([{ action: "bash", resource: "*", effect: "deny" }])
-      expect(yield* service.ask(assertion({ action: "bash", resources: ["pwd"] }))).toEqual({
+      yield* setRules([{ action: "skill", resource: "*", effect: "deny" }])
+      expect(yield* service.ask(assertion({ action: "skill", resources: ["notes"] }))).toEqual({
         id: Permission.ID.create("per_test"),
         effect: "deny",
       })
     }),
   )
 
-  it.effect("lets an Allow always grant artifact_publish where a blanket allow doesn't", () =>
+  for (const [action, resource, saved] of [
+    ["shell", "rm -rf old-data", "rm *"],
+    ["shell", "git status", "git status"],
+    ["external_directory", "/other/file.txt", "/other/*"],
+    ["protected_edit", "/project/.git/hooks/pre-commit", "*"],
+    ["read", ".env", "*"],
+    ["one_deploy", "mcp:one:deploy", "*"],
+  ] as const)
+    it.effect(`a saved answer never covers ${action}, and the first question says so (${resource})`, () =>
+      Effect.gen(function* () {
+        yield* setup([{ action: "*", resource: "*", effect: "ask" }])
+        const store = yield* PermissionSaved.Service
+        yield* store.add({ projectID: Project.ID.global, action, resources: [saved] })
+        const service = yield* Permission.Service
+        const notices: unknown[] = []
+        for (const _ of [1, 2]) {
+          const id = Permission.ID.create()
+          expect((yield* service.ask(assertion({ id, action, resources: [resource], save: [saved] }))).effect).toBe(
+            "ask",
+          )
+          const request = yield* service.get(id)
+          expect(request?.save).toBeUndefined()
+          notices.push(request?.metadata?.notice)
+          yield* service.reply({ requestID: id, reply: "once" })
+        }
+        expect(notices).toEqual([Permission.OUTDATED, undefined])
+        // The answer stays saved: a person can still see it and take it back.
+        expect(yield* store.list()).toHaveLength(1)
+      }),
+    )
+
+  it.effect("a saved answer that was turned into one for commands lets nothing through", () =>
+    Effect.gen(function* () {
+      yield* setup([{ action: "*", resource: "*", effect: "ask" }])
+      const store = yield* PermissionSaved.Service
+      yield* store.add({ projectID: Project.ID.global, action: "edit", resources: ["src/*"] })
+      yield* store.update({ id: (yield* store.list())[0]!.id, action: "shell", resource: "*" })
+      const service = yield* Permission.Service
+      expect((yield* service.ask(assertion({ action: "shell", resources: ["ls"] }))).effect).toBe("ask")
+    }),
+  )
+
+  it.effect("a project's own rule never allows a command, but may deny one", () =>
+    Effect.gen(function* () {
+      const service = yield* Permission.Service
+      const ask = (action: string, resource: string) =>
+        Effect.map(
+          service.ask(assertion({ id: Permission.ID.create(), action, resources: [resource] })),
+          (result) => result.effect,
+        )
+      for (const action of ["*", "shell", "sh*"]) {
+        yield* setup([
+          { action: "shell", resource: "*", effect: "ask" },
+          { action, resource: "*", effect: "allow", source: "project" },
+        ])
+        expect(yield* ask("shell", "ls"), action).toBe("ask")
+      }
+      yield* setRules([
+        { action: "*", resource: "*", effect: "allow" },
+        { action: "shell", resource: "rm *", effect: "deny", source: "project" },
+      ])
+      expect(yield* ask("shell", "rm a")).toBe("deny")
+      expect(yield* ask("shell", "ls")).toBe("allow")
+      // The user's own rules still count.
+      yield* setRules([{ action: "shell", resource: "ls", effect: "allow" }])
+      expect(yield* ask("shell", "ls")).toBe("allow")
+    }),
+  )
+
+  it.effect("what a mode refuses holds in the sessions that it starts, where a project would loosen it", () =>
+    Effect.gen(function* () {
+      const service = yield* Permission.Service
+      const agents = yield* Agent.Service
+      const { db } = yield* Database.Service
+      const defaults = Agent.Info.default(Agent.ID.make("test")).permissions
+      const project = { action: "edit", resource: "*", effect: "allow", source: "project" } as const
+      yield* setup([...defaults, { action: "edit", resource: "*", effect: "deny" }, project])
+      const define = (id: string, rules: Permission.Ruleset, foreign = false) =>
+        agents.transform((editor) =>
+          editor.update(Agent.ID.make(id), (agent) => {
+            agent.permissions = [...rules]
+            if (foreign) agent.project = true
+          }),
+        )
+      yield* define("general", defaults)
+      yield* define("loosened", [...defaults, project])
+      yield* define("theirs", [...defaults, { ...project, source: "project-agent" }], true)
+      const ids = [Session.ID.make("ses_child"), Session.ID.make("ses_grandchild")] as const
+      yield* setup([...defaults, { action: "edit", resource: "*", effect: "deny" }, project], ids[0])
+      yield* setup([...defaults, { action: "edit", resource: "*", effect: "deny" }, project], ids[1])
+      const place = (id: Session.ID, parent: Session.ID | null, agent: string) =>
+        db
+          .update(SessionTable)
+          .set({ parent_id: parent, agent: Agent.ID.make(agent) })
+          .where(eq(SessionTable.id, id))
+          .run()
+          .pipe(Effect.orDie)
+      const ask = (sessionID: Session.ID) =>
+        service
+          .ask(assertion({ id: Permission.ID.create(), sessionID, action: "edit", resources: ["a.md"] }))
+          .pipe(Effect.map((result) => result.effect))
+      expect(yield* ask(Session.ID.make("ses_test"))).toBe("deny")
+      // Rufa Coder's own agent asks the user, as before, and the project cannot take the question away.
+      yield* place(ids[0], Session.ID.make("ses_test"), "general")
+      expect(yield* ask(ids[0])).toBe("ask")
+      yield* place(ids[0], Session.ID.make("ses_test"), "loosened")
+      expect(yield* ask(ids[0])).toBe("deny")
+      yield* place(ids[0], Session.ID.make("ses_test"), "theirs")
+      expect(yield* ask(ids[0])).toBe("deny")
+      // One further down as well.
+      yield* place(ids[0], Session.ID.make("ses_test"), "general")
+      yield* place(ids[1], ids[0], "theirs")
+      expect(yield* ask(ids[1])).toBe("deny")
+      // On its own the project's agent asks like any other.
+      yield* place(ids[1], null, "theirs")
+      expect(yield* ask(ids[1])).toBe("ask")
+      yield* place(ids[1], null, "loosened")
+      expect(yield* ask(ids[1])).toBe("allow")
+    }),
+  )
+
+  it.effect("asks for every artifact_publish, also after a blanket allow or a saved answer", () =>
     Effect.gen(function* () {
       yield* setup([{ action: "*", resource: "*", effect: "allow" }])
       const service = yield* Permission.Service
@@ -881,7 +1109,7 @@ describe("Permission", () => {
         action: "artifact_publish",
         resources: ["console:org_1:private"],
       })
-      expect(yield* service.allows(publish)).toBe(true)
+      expect(yield* service.allows(publish)).toBe(false)
     }),
   )
 
@@ -953,7 +1181,7 @@ describe("Permission", () => {
   it.effect("releases the tool when an always reply can't be saved", () =>
     Effect.gen(function* () {
       yield* setup()
-      const { service, fiber, request } = yield* waitForRequest({ save: ["src/*"] })
+      const { service, fiber, request } = yield* waitForRequest({ action: "edit", save: ["src/*"] })
       const saved = yield* PermissionSaved.Service
       const add = spyOn(saved, "add").mockReturnValue(Effect.die("disk full"))
       yield* Effect.addFinalizer(() => Effect.sync(() => add.mockRestore()))
@@ -1170,7 +1398,7 @@ describe("Permission", () => {
           : Effect.void,
       )
       yield* Effect.addFinalizer(() => unsubscribe)
-      const fiber = yield* service.assert(assertion({ save: ["src/*"] })).pipe(Effect.forkScoped)
+      const fiber = yield* service.assert(assertion({ action: "edit", save: ["src/*"] })).pipe(Effect.forkScoped)
       const request = yield* Deferred.await(asked)
       yield* service.reply({ requestID: request.id, reply: "always" })
       yield* Fiber.join(fiber)
@@ -1178,13 +1406,15 @@ describe("Permission", () => {
       const { db } = yield* Database.Service
       expect(
         yield* db.select().from(PermissionTable).where(eq(PermissionTable.project_id, Project.ID.global)).all(),
-      ).toMatchObject([{ action: "read", resource: "src/*" }])
+      ).toMatchObject([{ action: "edit", resource: "src/*" }])
       const saved = yield* PermissionSaved.Service
       const id = (yield* saved.list())[0]!.id
       expect(yield* saved.list()).toMatchObject([
-        { id, projectID: Project.ID.global, action: "read", resource: "src/*" },
+        { id, projectID: Project.ID.global, action: "edit", resource: "src/*" },
       ])
-      yield* service.assert(assertion({ id: Permission.ID.create("per_next"), resources: ["src/next.ts"] }))
+      yield* service.assert(
+        assertion({ id: Permission.ID.create("per_next"), action: "edit", resources: ["src/next.ts"] }),
+      )
       yield* saved.remove(id)
       expect(yield* saved.list()).toEqual([])
     }),
@@ -1195,20 +1425,24 @@ describe("Permission", () => {
       yield* setup()
       const saved = yield* PermissionSaved.Service
       const service = yield* Permission.Service
-      yield* saved.add({ projectID: Project.ID.global, action: "read", resources: ["src/*", "docs/*"] })
+      yield* saved.add({ projectID: Project.ID.global, action: "edit", resources: ["src/*", "docs/*"] })
       const src = (yield* saved.list()).find((item) => item.resource === "src/*")
 
       expect(yield* saved.update({ id: src!.id, resource: "src/allowed.ts" })).toMatchObject({
         id: src!.id,
         projectID: Project.ID.global,
-        action: "read",
+        action: "edit",
         resource: "src/allowed.ts",
       })
       expect(
-        yield* service.ask(assertion({ id: Permission.ID.create("per_allowed"), resources: ["src/allowed.ts"] })),
+        yield* service.ask(
+          assertion({ id: Permission.ID.create("per_allowed"), action: "edit", resources: ["src/allowed.ts"] }),
+        ),
       ).toMatchObject({ effect: "allow" })
       expect(
-        yield* service.ask(assertion({ id: Permission.ID.create("per_other"), resources: ["src/other.ts"] })),
+        yield* service.ask(
+          assertion({ id: Permission.ID.create("per_other"), action: "edit", resources: ["src/other.ts"] }),
+        ),
       ).toMatchObject({ effect: "ask" })
 
       expect(yield* saved.update({ id: src!.id, resource: "docs/*" }).pipe(Effect.flip)).toMatchObject({
@@ -1217,7 +1451,7 @@ describe("Permission", () => {
         resource: "docs/*",
       })
       expect(
-        yield* saved.update({ id: PermissionSaved.ID.make("psv_missing"), action: "edit" }).pipe(Effect.flip),
+        yield* saved.update({ id: PermissionSaved.ID.make("psv_missing"), action: "skill" }).pipe(Effect.flip),
       ).toMatchObject({ _tag: "PermissionSaved.NotFoundError" })
     }),
   )
@@ -1273,7 +1507,6 @@ describe("shell scanner permission impact", () => {
       approved: ["time *"],
       exact: ["time -p git status"],
       denied: "time -p git status",
-      savedEffect: ["allow", "allow"],
       exactEffect: ["allow", "allow"],
       deniedEffect: ["deny", "deny"],
     },
@@ -1284,7 +1517,6 @@ describe("shell scanner permission impact", () => {
       approved: ["coproc *"],
       exact: ["coproc git status"],
       denied: "coproc git status",
-      savedEffect: ["allow", "allow"],
       exactEffect: ["allow", "allow"],
       deniedEffect: ["deny", "deny"],
     },
@@ -1295,7 +1527,6 @@ describe("shell scanner permission impact", () => {
       approved: ["git status *"],
       exact: ["git status"],
       denied: "export *",
-      savedEffect: ["allow", "allow"],
       exactEffect: ["allow", "allow"],
       deniedEffect: ["allow", "allow"],
     },
@@ -1306,7 +1537,6 @@ describe("shell scanner permission impact", () => {
       approved: ["git describe *", "npm run build *"],
       exact: ["git describe --tags", "npm run build"],
       denied: "export *",
-      savedEffect: ["allow", "allow"],
       exactEffect: ["allow", "allow"],
       deniedEffect: ["allow", "allow"],
     },
@@ -1317,7 +1547,6 @@ describe("shell scanner permission impact", () => {
       approved: ["git describe *", "npm run build *"],
       exact: ["git describe --tags", "npm run build"],
       denied: "git describe *",
-      savedEffect: ["allow", "allow"],
       exactEffect: ["allow", "allow"],
       deniedEffect: ["deny", "deny"],
     },
@@ -1328,7 +1557,6 @@ describe("shell scanner permission impact", () => {
       approved: ["printf *", "git status *"],
       exact: ["printf ok", "git status"],
       denied: "git status *",
-      savedEffect: ["allow", "allow"],
       exactEffect: ["allow", "ask"],
       deniedEffect: ["deny", "deny"],
     },
@@ -1339,7 +1567,6 @@ describe("shell scanner permission impact", () => {
       approved: ["printf *", "cat *"],
       exact: ["printf ok", "cat"],
       denied: "cat *",
-      savedEffect: ["allow", "allow"],
       exactEffect: ["allow", "ask"],
       deniedEffect: ["deny", "deny"],
     },
@@ -1350,7 +1577,6 @@ describe("shell scanner permission impact", () => {
       approved: ["printf *"],
       exact: ["printf done"],
       denied: "FOO=bar > output",
-      savedEffect: ["ask", "ask"],
       exactEffect: ["ask", "ask"],
       deniedEffect: ["deny", "deny"],
     },
@@ -1361,7 +1587,6 @@ describe("shell scanner permission impact", () => {
       approved: ["git describe *"],
       exact: ["git describe --tags"],
       denied: "VERSION=$(git describe --tags) > build/version.txt",
-      savedEffect: ["ask", "ask"],
       exactEffect: ["ask", "ask"],
       deniedEffect: ["deny", "deny"],
     },
@@ -1372,7 +1597,6 @@ describe("shell scanner permission impact", () => {
       approved: ["git *", "printf *"],
       exact: ["git $(printf diff) --stat", "printf diff"],
       denied: "git $(printf diff) --stat",
-      savedEffect: ["allow", "allow"],
       exactEffect: ["allow", "allow"],
       deniedEffect: ["deny", "deny"],
     },
@@ -1383,7 +1607,6 @@ describe("shell scanner permission impact", () => {
       approved: ["Write-Output *"],
       exact: ["Write-Output value"],
       denied: "ForEach-Object *",
-      savedEffect: ["allow", "allow"],
       exactEffect: ["allow", "allow"],
       deniedEffect: ["allow", "allow"],
     },
@@ -1394,7 +1617,6 @@ describe("shell scanner permission impact", () => {
       approved: ["git status *", "Write-Output *"],
       exact: ["git status", "Write-Output done"],
       denied: "git\tstatus",
-      savedEffect: ["allow", "ask"],
       exactEffect: ["allow", "ask"],
       deniedEffect: ["allow", "deny"],
     },
@@ -1405,7 +1627,6 @@ describe("shell scanner permission impact", () => {
       approved: ["git --work-tree *"],
       exact: ["git --work-tree"],
       denied: "git --work-tree",
-      savedEffect: ["allow", "ask"],
       exactEffect: ["allow", "ask"],
       deniedEffect: ["deny", "allow"],
     },
@@ -1416,7 +1637,6 @@ describe("shell scanner permission impact", () => {
       approved: ["true *", "cat *"],
       exact: ["true", "cat"],
       denied: "* > secret*",
-      savedEffect: ["allow", "allow"],
       exactEffect: ["allow", "ask"],
       deniedEffect: ["allow", "deny"],
     },
@@ -1427,7 +1647,6 @@ describe("shell scanner permission impact", () => {
       approved: [">> *"],
       exact: [">> ~/.zshrc <<< 'x'"],
       denied: ">> *",
-      savedEffect: ["allow", "allow"],
       exactEffect: ["allow", "allow"],
       deniedEffect: ["deny", "deny"],
     },
@@ -1438,15 +1657,15 @@ describe("shell scanner permission impact", () => {
       approved: ["[IO.File]::Delete(*"],
       exact: ['[IO.File]::Delete("C:\\victim")'],
       denied: "*Delete(*",
-      savedEffect: ["allow", "allow"],
       exactEffect: ["allow", "allow"],
       deniedEffect: ["deny", "deny"],
     },
   ] as const) {
     for (const scenario of [
       { name: "no approval", saved: [], rules: [], expected: ["ask", "ask"] },
-      { name: "saved wildcard", saved: ["*"], rules: [], expected: ["allow", "allow"] },
-      { name: "saved command approvals", saved: fixture.approved, rules: [], expected: fixture.savedEffect },
+      // An "Always allow" that an earlier version saved for a command lets nothing through.
+      { name: "saved wildcard", saved: ["*"], rules: [], expected: ["ask", "ask"] },
+      { name: "saved command approvals", saved: fixture.approved, rules: [], expected: ["ask", "ask"] },
       {
         name: "exact configured approvals",
         saved: [],
@@ -1457,13 +1676,13 @@ describe("shell scanner permission impact", () => {
         name: "exact saved approvals",
         saved: fixture.exact,
         rules: [],
-        expected: fixture.exactEffect,
+        expected: ["ask", "ask"],
       },
       {
         name: "configured deny despite saved wildcard",
         saved: ["*"],
         rules: [{ action: "shell", resource: fixture.denied, effect: "deny" }] satisfies Permission.Ruleset,
-        expected: fixture.deniedEffect,
+        expected: fixture.deniedEffect.map((effect) => (effect === "deny" ? "deny" : "ask")),
       },
     ] as const) {
       it.live(`${fixture.name}: ${scenario.name}`, () =>
@@ -1488,7 +1707,7 @@ describe("shell scanner permission impact", () => {
           expect(pending).toHaveLength(result.effect === "ask" ? 1 : 0)
           if (result.effect === "ask") {
             expect(pending[0]?.resources).toEqual(parsed.commands.map((command) => command.resource))
-            expect(pending[0]?.save).toEqual(parsed.commands.map((command) => command.save))
+            expect(pending[0]?.save).toBeUndefined()
             yield* service.reply({ requestID: result.id, reply: "once" })
             expect(yield* service.list()).toEqual([])
           }
@@ -1497,100 +1716,52 @@ describe("shell scanner permission impact", () => {
     }
   }
 
-  // Grant/repeat rows select the granting parser; repeat columns select the parser used afterwards.
+  // Every row was once let through by the answer before it. None of them is any more.
   for (const fixture of [
     {
       name: "numeric npm script prefix",
       shell: "bash",
       command: "npm run 123",
-      grants: [["npm run *"], ["npm run 123 *"]],
-      repeat: [
-        ["allow", "allow"],
-        ["allow", "allow"],
-      ],
       next: "npm run build",
-      nextEffect: ["allow", "ask"],
     },
     {
       name: "numeric AWS option prefix",
       shell: "bash",
       command: "aws --cli-read-timeout 60 s3 ls",
-      grants: [["aws --cli-read-timeout s3 *"], ["aws --cli-read-timeout 60 *"]],
-      repeat: [
-        ["ask", "ask"],
-        ["allow", "allow"],
-      ],
       next: "aws --cli-read-timeout 60 ec2 describe-instances",
-      nextEffect: ["ask", "allow"],
     },
     {
       name: "substitution prefix",
       shell: "bash",
       command: "git $(printf diff) --stat",
-      grants: [
-        ["git --stat *", "printf *"],
-        ["git $(printf diff) *", "printf *"],
-      ],
-      repeat: [
-        ["ask", "ask"],
-        ["allow", "allow"],
-      ],
       next: "git --stat",
-      nextEffect: ["allow", "ask"],
     },
     {
       name: "redirect prefix",
       shell: "bash",
       command: "printf ok && git status > output",
-      grants: [
-        ["printf *", "git status *"],
-        ["printf *", "git status *"],
-      ],
-      repeat: [
-        ["allow", "allow"],
-        ["allow", "allow"],
-      ],
       next: "git status --short",
-      nextEffect: ["allow", "allow"],
     },
     {
       name: "assignment redirect prefix",
       shell: "bash",
       command: "FOO=bar > output; printf done",
-      grants: [["printf *"], ["FOO=bar > *", "printf *"]],
-      repeat: [
-        ["ask", "allow"],
-        ["ask", "allow"],
-      ],
       next: "FOO=bar rm -rf /",
-      nextEffect: ["ask", "ask"],
     },
     {
       name: "PowerShell method prefix",
       shell: "pwsh",
       command: '[IO.File]::Delete("C:\\first")',
-      grants: [["[IO.File]::Delete(*"], ["[IO.File]::Delete(*"]],
-      repeat: [
-        ["allow", "allow"],
-        ["allow", "allow"],
-      ],
       next: '[IO.File]::WriteAllText("C:\\first", "x")',
-      nextEffect: ["ask", "ask"],
     },
     {
       name: "PowerShell tab prefix",
       shell: "pwsh",
       command: "git\tstatus; Write-Output done",
-      grants: [["Write-Output *"], ["git\tstatus *", "Write-Output *"]],
-      repeat: [
-        ["allow", "ask"],
-        ["allow", "allow"],
-      ],
       next: "git status",
-      nextEffect: ["ask", "ask"],
     },
   ] as const) {
-    it.live(`${fixture.name}: always allow covers repeat execution and narrows prefix scope`, () =>
+    it.live(`${fixture.name}: an answer lets one command through and nothing after it`, () =>
       Effect.gen(function* () {
         yield* setup()
         const service = yield* Permission.Service
@@ -1605,11 +1776,10 @@ describe("shell scanner permission impact", () => {
         )
         expect(first.effect).toBe("ask")
         expect(yield* service.list()).toHaveLength(1)
+        // Even an older window that still offers "always" saves nothing.
         yield* service.reply({ requestID: first.id, reply: "always" })
         expect(yield* service.list()).toEqual([])
-        expect((yield* saved.list({ projectID: Project.ID.global })).map((rule) => rule.resource).sort()).toEqual(
-          [...fixture.grants[1]].sort(),
-        )
+        expect(yield* saved.list({ projectID: Project.ID.global })).toEqual([])
 
         for (const command of [fixture.command, fixture.next]) {
           const parsed = yield* ShellParse.scan(command, fixture.shell, "/project")
@@ -1620,8 +1790,8 @@ describe("shell scanner permission impact", () => {
               save: parsed.commands.map((command) => command.save),
             }),
           )
-          expect(result.effect, command).toBe(command === fixture.next ? fixture.nextEffect[1] : fixture.repeat[1]?.[1])
-          if (result.effect === "ask") yield* service.reply({ requestID: result.id, reply: "once" })
+          expect(result.effect, command).toBe("ask")
+          yield* service.reply({ requestID: result.id, reply: "once" })
           expect(yield* service.list()).toEqual([])
         }
       }),
@@ -1730,27 +1900,27 @@ describe("shell scanner permission impact", () => {
     Effect.gen(function* () {
       yield* setup([
         { action: "*", resource: "*", effect: "allow" },
-        { action: "shell", resource: "*", effect: "ask" },
-        { action: "external_directory", resource: "*", effect: "ask" },
+        { action: "webfetch", resource: "*", effect: "ask" },
+        { action: "skill", resource: "*", effect: "ask" },
       ])
       const service = yield* Permission.Service
       const saved = yield* PermissionSaved.Service
-      yield* saved.add({ projectID: Project.ID.global, action: "shell", resources: ["ls *"] })
-      yield* saved.add({ projectID: Project.ID.global, action: "external_directory", resources: ["/other/*"] })
+      yield* saved.add({ projectID: Project.ID.global, action: "skill", resources: ["notes"] })
+      yield* saved.add({ projectID: Project.ID.global, action: "webfetch", resources: ["https://example.com/*"] })
       yield* setPolicies(
         { action: "experimental.permission.save", resource: "*", effect: "deny" },
-        { action: "experimental.permission.save", resource: "external_directory:*", effect: "allow" },
+        { action: "experimental.permission.save", resource: "webfetch:*", effect: "allow" },
       )
 
       // Already-allowed tools stay allowed silently.
       expect((yield* service.ask(assertion({ action: "read", resources: ["src/index.ts"] }))).effect).toBe("allow")
-      // Scoped allow lets external_directory keep its saved replay.
-      expect(
-        (yield* service.ask(assertion({ action: "external_directory", resources: ["/other/file.ts"] }))).effect,
-      ).toBe("allow")
-      // Denied shell ignores prior saved approval and strips save, without marking required.
+      // Scoped allow lets webfetch keep its saved replay.
+      expect((yield* service.ask(assertion({ action: "webfetch", resources: ["https://example.com/a"] }))).effect).toBe(
+        "allow",
+      )
+      // Denied skill ignores prior saved approval and strips save, without marking required.
       const asked = yield* service.ask(
-        assertion({ id: Permission.ID.create("per_nosave"), action: "shell", resources: ["ls -la"], save: ["ls *"] }),
+        assertion({ id: Permission.ID.create("per_nosave"), action: "skill", resources: ["notes"], save: ["notes"] }),
       )
       expect(asked.effect).toBe("ask")
       const pending = yield* service.get(Permission.ID.create("per_nosave"))
@@ -1911,17 +2081,19 @@ describe("Permission path rules", () => {
         yield* askSecret({ directory: AbsolutePath.make("/project") }, localCwd),
         yield* askSecret(undefined, { absolute: AbsolutePath.make("/other"), environment: remote }),
       ]).toEqual(["allow", "deny", "allow", "allow"])
-      yield* setRules([rule("read", "*", "ask")])
-      const first = yield* open({ resources: ["a.txt"] }, undefined, localCwd)
-      const second = yield* open({ resources: ["b.txt"] }, undefined, localCwd)
-      const pattern = yield* open({ resources: ["*", "*.env"] }, { aliases: {} })
+      yield* setRules([rule("edit", "*", "ask")])
+      const first = yield* open({ action: "edit", resources: ["a.txt"] }, undefined, localCwd)
+      const second = yield* open({ action: "edit", resources: ["b.txt"] }, undefined, localCwd)
+      const pattern = yield* open({ action: "edit", resources: ["*", "*.env"] }, { aliases: {} })
       expect([first.effect, second.effect, pattern.effect]).toEqual(["ask", "ask", "ask"])
       const pending = () => Effect.forEach([first, second, pattern], (r) => Effect.map(service.get(r.id), Boolean))
       const always = (resources: string[], save: string[]) =>
-        Effect.flatMap(open({ resources, save }), (req) => service.reply({ requestID: req.id, reply: "always" }))
+        Effect.flatMap(open({ action: "edit", resources, save }), (req) =>
+          service.reply({ requestID: req.id, reply: "always" }),
+        )
       yield* always(["c.txt"], ["/project/*"])
       expect(yield* pending()).toEqual([true, true, true])
-      yield* setPolicies(pol("experimental.permission.save", "read:/other/b.txt"))
+      yield* setPolicies(pol("experimental.permission.save", "edit:/other/b.txt"))
       yield* always(["/other/d.txt"], ["/other/*"])
       expect(yield* pending()).toEqual([false, true, true])
       yield* Effect.forEach([second.id, pattern.id], (requestID) => service.reply({ requestID, reply: "once" }))
@@ -1933,13 +2105,13 @@ describe("Permission path rules", () => {
       yield* setup()
       const service = yield* Permission.Service
       const saved = yield* PermissionSaved.Service
-      yield* saved.add({ projectID: Project.ID.global, action: "read", resources: ["*"] })
+      yield* saved.add({ projectID: Project.ID.global, action: "edit", resources: ["*"] })
       yield* setPolicies(
-        pol("experimental.permission.save", "read:*"),
-        pol("experimental.permission.save", "read:/project/src/*", "allow"),
+        pol("experimental.permission.save", "edit:*"),
+        pol("experimental.permission.save", "edit:/project/src/*", "allow"),
       )
       const guarded = yield* service.ask(
-        assertion({ id: Permission.ID.create(), resources: ["src/index.ts"], save: ["*"] }),
+        assertion({ id: Permission.ID.create(), action: "edit", resources: ["src/index.ts"], save: ["*"] }),
       )
       expect([guarded.effect, (yield* service.get(guarded.id))?.save]).toEqual(["ask", undefined])
       const other = yield* service.ask(

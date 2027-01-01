@@ -20229,6 +20229,9 @@
           "model": {
             "$ref": "#/components/schemas/Model.Ref"
           },
+          "suggested": {
+            "$ref": "#/components/schemas/Model.Ref"
+          },
           "request": {
             "$ref": "#/components/schemas/Provider.Request"
           },
@@ -20275,6 +20278,9 @@
           },
           "permissions": {
             "$ref": "#/components/schemas/Permission.Ruleset"
+          },
+          "project": {
+            "type": "boolean"
           }
         },
         "required": ["id", "name", "request", "mode", "hidden", "permissions"],
@@ -21581,6 +21587,9 @@
           },
           "info": {
             "$ref": "#/components/schemas/Config.InfoEncoded"
+          },
+          "project": {
+            "type": "boolean"
           }
         },
         "required": ["type", "info"],
@@ -27544,7 +27553,7 @@
           },
           "source": {
             "type": "string",
-            "enum": ["default", "project"]
+            "enum": ["default", "project", "project-agent"]
           }
         },
         "required": ["action", "resource", "effect"],
@@ -33151,7 +33160,7 @@
       },
       "WebSearch.ID_1": {
         "type": "string",
-        "description": "The search service to use. It needs your own key, and it receives the search words."
+        "description": "Kept for older settings files. Rufa's own search is the only one; set `websearch` to false to switch it off."
       },
       "WebSearch.Provider": {
         "type": "object",

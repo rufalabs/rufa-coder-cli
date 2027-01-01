@@ -24,6 +24,7 @@ import { tmpdir, withTempDir } from "./fixture/tmpdir"
 import { makeLocationNode } from "@rufa-coder/util/effect/app-node"
 import { testEffect } from "./lib/effect"
 import { permissionLayer } from "./lib/permission"
+import { seen } from "./lib/seen"
 import { toolIdentity, executeTool, registerToolPlugin, toolDefinitions } from "./lib/tool"
 
 const writeToolNode = makeLocationNode({
@@ -206,7 +207,9 @@ describe("WriteTool", () => {
       return Effect.promise(() => fs.writeFile(path.join(tmp.path, "existing.txt"), "before")).pipe(
         Effect.andThen(
           withTool(tmp.path, fixture, (registry) =>
-            executeTool(registry, call({ path: "existing.txt", content: "after" })),
+            seen(sessionID, path.join(tmp.path, "existing.txt")).pipe(
+              Effect.andThen(executeTool(registry, call({ path: "existing.txt", content: "after" }))),
+            ),
           ),
         ),
         Effect.andThen((settled) =>
@@ -262,6 +265,8 @@ describe("WriteTool", () => {
         Effect.andThen(
           withTool(tmp.path, fixture, (registry) =>
             Effect.gen(function* () {
+              yield* seen(sessionID, preserved)
+              yield* seen(sessionID, deduplicated)
               yield* executeTool(registry, call({ path: "preserved.txt", content: "after" }, "call-preserved"))
               yield* executeTool(
                 registry,
@@ -312,15 +317,21 @@ describe("WriteTool", () => {
         }).pipe(
           Effect.andThen(
             withTool(active.path, fixture, (registry) =>
-              executeTool(registry, call({ path: "link.txt", content: "after" })),
+              seen(sessionID, link).pipe(
+                Effect.andThen(executeTool(registry, call({ path: "link.txt", content: "after" }))),
+              ),
             ),
           ),
           Effect.andThen((result) =>
             Effect.sync(() => {
               expect(result.status).toBe("completed")
-              expect(fixture.assertions.map((input) => input.action)).toEqual(["protected_edit", "edit"])
-              expect(fixture.assertions[0]?.resources).toEqual([realpathSync(target)])
-              expect(fixture.assertions[1]?.resources).toEqual(["link.txt"])
+              expect(fixture.assertions.map((input) => input.action)).toEqual([
+                "external_directory",
+                "protected_edit",
+                "edit",
+              ])
+              expect(fixture.assertions[1]?.resources).toEqual([realpathSync(target)])
+              expect(fixture.assertions[2]?.resources).toEqual(["link.txt"])
             }),
           ),
           Effect.andThen(Effect.promise(() => fs.readFile(target, "utf8"))),
@@ -356,7 +367,7 @@ describe("WriteTool", () => {
               })
               expect(fixture.assertions[2]).toMatchObject({
                 resources: [absoluteTarget.replaceAll("\\", "/")],
-                save: ["*"],
+                save: undefined,
               })
               expect(settled).toMatchObject({
                 status: "completed",
@@ -464,13 +475,15 @@ describe("WriteTool", () => {
           const target = path.join(yield* Effect.promise(() => fs.realpath(tmp.path)), "src", "fresh.txt")
           const settled = yield* executeTool(registry, call({ path: "src/fresh.txt", content: "hello" }))
           expect(settled.status).toBe("completed")
-          // Only the pre-write diff probe and the 3-byte BOM header check run; the written file is not re-read.
+          // The diff probe, the comparison right before the write and the 3-byte BOM header check run; the written file
+          // is not re-read.
           expect(fixture.reads).toEqual([
+            { target, length: undefined },
             { target, length: undefined },
             { target, length: 3 },
           ])
           const mutationSpans = spans.filter((span) => span.name.startsWith("FileMutation."))
-          expect(mutationSpans.some((span) => span.name === "FileMutation.readOptionalText")).toBe(true)
+          expect(mutationSpans.some((span) => span.name === "FileMutation.look")).toBe(true)
           for (const span of mutationSpans) {
             if (span.status._tag === "Ended") {
               expect(Exit.isFailure(span.status.exit)).toBe(false)

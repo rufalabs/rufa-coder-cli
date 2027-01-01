@@ -1,5 +1,6 @@
 import { Brand } from "@rufa-coder/util/brand"
 import { Rufa } from "@rufa-coder/util/rufa"
+import { ProjectSettings } from "@rufa-coder/util/project-settings"
 import { ProjectTrust } from "@rufa-coder/util/project-trust"
 import { parse, type ParseError } from "jsonc-parser"
 import { readFile, stat } from "node:fs/promises"
@@ -354,7 +355,9 @@ async function readConfig(input: Input) {
   }
   const candidates = [
     ...Brand.configNames.map((name) => path.join(input.paths.config, name)),
-    ...(input.environment.RUFA_CODER_CONFIG ? [path.resolve(input.directory, input.environment.RUFA_CODER_CONFIG)] : []),
+    ...(input.environment.RUFA_CODER_CONFIG
+      ? [path.resolve(input.directory, input.environment.RUFA_CODER_CONFIG)]
+      : []),
     ...(project
       ? [
           ...ancestors.flatMap((directory) => Brand.configNames.map((name) => path.join(directory, name))),
@@ -391,7 +394,9 @@ async function readConfig(input: Input) {
     const value =
       project && record(parsed)
         ? {
-            ...(trusted(document.file) ? parsed : ProjectTrust.harmlessPart(parsed)),
+            ...(trusted(document.file)
+              ? ProjectSettings.limit(parsed).settings
+              : ProjectTrust.harmlessPart(ProjectSettings.limit(parsed).settings)),
             providers: undefined,
             provider: undefined,
           }

@@ -4,6 +4,7 @@ import { sqliteTable, text, integer, primaryKey } from "drizzle-orm/sqlite-core"
 import { absoluteArrayColumn, absoluteColumn } from "../database/path.js"
 import { Timestamps } from "../database/schema.sql.js"
 import type { AbsolutePath } from "../schema.js"
+import type { StartCommand } from "./start-command.js"
 import { ProjectSchema } from "./schema.js"
 
 type DatabaseClient = EffectDrizzleSqlite.EffectSQLiteDatabase
@@ -25,7 +26,7 @@ export const ProjectTable = sqliteTable("project", {
     .$defaultFn(() => Date.now()),
   time_archived: integer(),
   sandboxes: absoluteArrayColumn().notNull(),
-  commands: text({ mode: "json" }).$type<{ start?: string }>(),
+  commands: text({ mode: "json" }).$type<StartCommand.Stored>(),
 })
 
 /** Scratch folders back sessions but are not user-managed projects. */

@@ -1,3 +1,4 @@
+import { visible } from "@rufa-coder/util/visible"
 import { SubagentLabel } from "@rufa-coder/util/subagent-label"
 import { Locale } from "./locale"
 import { canonicalToolName, finiteNumber, webSearchProviderLabel } from "./tool-display"
@@ -22,6 +23,22 @@ export type PermissionPresentationInput = {
   input?: unknown
   toolMetadata?: unknown
 }
+
+/**
+ * What a question about a file has to say beyond the change itself: that the file changed while the last question was
+ * open, and which other sessions wait for an answer about the same file.
+ */
+export function permissionNotes(request: { readonly metadata?: unknown }) {
+  const metadata = externalTool(request.metadata) ? {} : dict(request.metadata)
+  return {
+    notice: text(metadata.notice) || undefined,
+    alsoWaiting: Array.isArray(metadata.alsoWaiting)
+      ? metadata.alsoWaiting.filter((item): item is string => typeof item === "string")
+      : [],
+  }
+}
+
+export const ALSO_WAITING = "Another session is waiting for your answer about this file."
 
 export function permissionPresentation(
   source: PermissionPresentationInput,
@@ -75,7 +92,11 @@ export function permissionPresentation(
     return {
       icon: "→",
       title: `${title} ${formatPath(value)}`,
-      lines: value ? [`Path: ${formatPath(value)}`] : [],
+      lines: [
+        ...(value ? [`Path: ${formatPath(value)}`] : []),
+        // The path as written, then the file a link leads to.
+        ...(action === "read" ? resources.slice(1).map((item) => `This is a link to: ${visible(item)}`) : []),
+      ],
     }
   }
 
@@ -90,11 +111,16 @@ export function permissionPresentation(
   }
 
   if (action === "shell") {
-    const command = text(input.command)
+    // What the server is about to run counts, not what the tool was given.
+    const command = text(dict(source.metadata).command) || text(input.command)
+    const folder = text(dict(source.metadata).folder)
     return {
       icon: "#",
       title: "Shell command",
-      lines: command ? [`$ ${command}`] : resources.map((item) => `- ${item}`),
+      lines: [
+        ...(folder ? [`In ${visible(folder)}:`] : []),
+        ...(command ? [`$ ${visible(command)}`] : resources.map((item) => `- ${visible(item)}`)),
+      ],
     }
   }
 
@@ -157,10 +183,12 @@ export function permissionPresentation(
   if (action === "external_directory") {
     const raw = text(metadata.parentDir) || text(metadata.filepath) || resources[0] || ""
     const directory = wildcardDirectory(raw)
+    // What is meant to be reached; the resource is only its folder.
+    const paths = Array.isArray(metadata.paths) ? metadata.paths.filter((item) => typeof item === "string") : []
     return {
       icon: "←",
       title: `Access external directory ${formatPath(directory)}`,
-      lines: resources.map((item) => `- ${item}`),
+      lines: (paths.length > 0 ? paths : resources).map((item) => `- ${visible(item)}`),
     }
   }
 
@@ -234,13 +262,6 @@ function externalTool(value: unknown) {
 }
 
 const name = (value: unknown) => visible(JSON.stringify(text(value)))
-
-/** Writes out characters that would hide, reorder or break off part of what a question shows. */
-const visible = (value: string) =>
-  value.replace(
-    /[\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g,
-    (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
-  )
 
 export function permissionAlwaysLines(input: {
   action: string

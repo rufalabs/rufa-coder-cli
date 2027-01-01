@@ -12,6 +12,7 @@ import { Job } from "../../job.js"
 import { Model } from "../../model.js"
 import { Permission } from "../../permission.js"
 import { Session } from "../../session.js"
+import { SessionRunnerModel } from "../../session/runner/model.js"
 import { SessionSchema } from "../../session/schema.js"
 import { SubagentDepth } from "../../session/subagent-depth.js"
 import { SubagentJob } from "../../session/subagent-job.js"
@@ -72,7 +73,7 @@ export const Plugin = {
     const models = yield* Model.Service
     const subagents = yield* SubagentJob.Service
 
-    const resolveModel = (input: string) => resolveModelRef(models, input)
+    const selection = yield* SessionRunnerModel.Service
 
     yield* ctx.tool
       .transform((editor) =>
@@ -139,12 +140,14 @@ export const Plugin = {
                 return yield* new ToolFailure({
                   message: `Session ${existing.id} is a closed Code Mode agent() child and can't be continued. Start a new subagent instead (omit sessionID).`,
                 })
-              const override = input.model === undefined ? undefined : yield* resolveModel(input.model)
+              const override =
+                input.model === undefined ? undefined : yield* resolveModelRef(models, selection, parent, input.model)
               // Continuing with a different agent switches the child, mirroring create semantics
               // where an explicit model wins over the agent's configured model, which wins over the inherited one.
               if (existing !== undefined) {
                 const switched = existing.agent !== agent.id
-                const model = override ?? (switched ? agent.model : undefined)
+                const model =
+                  override ?? (switched ? Model.suggested(agent.model ?? existing.model, agent.suggested) : undefined)
                 yield* Effect.all([
                   switched ? sessions.switchAgent({ sessionID: existing.id, agent: agent.id }) : Effect.void,
                   model === undefined ? Effect.void : sessions.switchModel({ sessionID: existing.id, model }),
@@ -160,7 +163,11 @@ export const Plugin = {
                 parent.model?.variant === "persistent"
                   ? Model.Ref.make({ id: parent.model.id, providerID: parent.model.providerID })
                   : parent.model
-              const model = override ?? agent.model ?? inherited
+              const base =
+                agent.model ??
+                inherited ??
+                (agent.suggested && (yield* SessionRunnerModel.refOf(selection, models, parent)))
+              const model = override ?? Model.suggested(base, agent.suggested)
               const child =
                 existing ??
                 (yield* sessions
@@ -267,12 +274,22 @@ export const Plugin = {
   }),
 }
 
-/** A model a caller named as "providerID/modelID" or "providerID/modelID#variant", checked to be an available chat model. */
+/**
+ * A model a caller named as "providerID/modelID" or "providerID/modelID#variant", checked to be an available chat model of
+ * the provider that the session is with. The text of a project can ask for another one, which is for the user to say.
+ */
 export const resolveModelRef = Effect.fn("SubagentTool.resolveModel")(function* (
   models: Model.Interface,
+  selection: SessionRunnerModel.Interface,
+  session: SessionSchema.Info,
   input: string,
 ) {
-  return yield* Model.resolveRef(models, input).pipe(
+  const model = yield* Model.resolveRef(models, input).pipe(
     Effect.mapError((error) => new ToolFailure({ message: error.reason })),
   )
+  const provider = (yield* SessionRunnerModel.refOf(selection, models, session))?.providerID
+  if (provider === undefined || model.providerID === provider) return model
+  return yield* new ToolFailure({
+    message: `${input} is a model of another provider than ${provider}, which this session is with. Only the user can change the provider: they can switch the model of this session, or name this one for an agent in their own settings. Leave the model out.`,
+  })
 })

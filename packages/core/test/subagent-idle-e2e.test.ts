@@ -73,6 +73,7 @@ const pluginSupervisor = makeLocationNode({
     Job.node,
     Location.node,
     Model.node,
+    SessionRunnerModel.node,
     Permission.node,
     PluginHooks.node,
     Session.node,

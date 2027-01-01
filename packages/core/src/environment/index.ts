@@ -30,9 +30,11 @@ import {
 import { EnvironmentHost } from "./host.js"
 import { localFiles, makeLocalDriver } from "./local.js"
 import { makeMemoryDriver, type MemoryDriver } from "./memory.js"
+import { Damaged, reason, replaceFile } from "./replace.js"
 import { WorkspaceConnector } from "./workspace-connector.js"
 
 export {
+  Damaged,
   type DirEntry,
   type Driver,
   EnvironmentDriver,
@@ -55,6 +57,8 @@ export {
   paginate,
   Place,
   readAhead,
+  reason,
+  replaceFile,
   type SpawnedFileExit,
   stream,
   typeFollowing,

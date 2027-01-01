@@ -20,6 +20,9 @@ downloads=https://rufalabs.ai/coder/download
 marker='# Added by the Rufa Coder installer'
 work=
 staged=
+unavailable='it cannot be downloaded at the moment. Your internet connection is fine. What is going on: https://rufalabs.ai/code'
+# Seconds without a single byte before it gives up. Another value is for tests.
+patience=${RUFA_CODER_PATIENCE:-60}
 
 say() { printf '%s\n' "$*"; }
 
@@ -29,30 +32,150 @@ fail() {
 }
 
 cleanup() {
+  stop_transfer
   [ -z "$work" ] || rm -rf "$work"
   [ -z "$staged" ] || rm -f "$staged"
 }
 
 has() { command -v "$1" >/dev/null 2>&1; }
 
-# download <url> <file>
+# fetch <url> <file> [--resume or --whole]: one try. With one of the two it takes the place of its shell, so that stopping
+# that one stops it.
+fetch() {
+  resume=
+  [ "${3:-}" != --resume ] || resume=yes
+  if has curl; then
+    # A redirect never leaves https, except on this computer (tests).
+    case $1 in https://*) only='=https' ;; *) only='=http,https' ;; esac
+    ${3:+exec} curl -fsSL --proto-redir "$only" --connect-timeout 20 --speed-limit 1 --speed-time "$patience" ${resume:+-C -} -o "$2" "$1"
+  else
+    # It would try again by itself, without a word. BusyBox does not, and does not know the option.
+    once=
+    if wget --version 2>/dev/null | grep -q '^GNU Wget'; then once=-t1; fi
+    ${3:+exec} wget -q $once -T "$patience" ${resume:+-c} -O "$2" "$1"
+  fi
+}
+
+# download <url> <file>, for small files
 # Not with curl's --retry: the curl of macOS 26 (8.14.1) then exits with 0 after an HTTP error. For the same reason the
 # exit code alone is not trusted.
 download() {
+  refused=
   for attempt in 1 2 3; do
     code=0
-    if has curl; then
-      # A redirect never leaves https, except on this computer (tests).
-      case $1 in https://*) only='=https' ;; *) only='=http,https' ;; esac
-      curl -fsSL --proto-redir "$only" --connect-timeout 20 -o "$2" "$1" 2>"$work/download-error" || code=$?
-    else
-      wget -q -O "$2" "$1" 2>"$work/download-error" || code=$?
-    fi
+    fetch "$1" "$2" 2>"$work/download-error" || code=$?
     [ "$code" -ne 0 ] || [ ! -s "$2" ] || return 0
     rm -f "$2"
     # 22 (curl) and 8 (wget): the server answered with an error, such as 404.
-    [ "$code" -ne 22 ] && [ "$code" -ne 8 ] && [ "$attempt" -ne 3 ] || return 1
+    if [ "$code" -eq 22 ] || [ "$code" -eq 8 ]; then
+      refused=yes
+      return 1
+    fi
+    [ "$attempt" -ne 3 ] || return 1
     sleep "$attempt"
+  done
+}
+
+# The size of a file on the server in bytes, or nothing when the server does not say. Of several answers, as after a
+# redirect, the last one counts.
+size_of() {
+  if has curl; then
+    case $1 in https://*) only='=https' ;; *) only='=http,https' ;; esac
+    curl -fsSLI --proto-redir "$only" --connect-timeout 20 --max-time 30 "$1" 2>/dev/null
+  else
+    wget -S --spider -T 30 "$1" 2>&1
+  fi | tr -d '\r' | awk '$1 ~ /^HTTP\// { size = "" } tolower($1) == "content-length:" { size = $2 } END { if (size ~ /^[0-9]+$/ && size > 0) print size }'
+}
+
+received() { if [ -f "$1" ]; then wc -c <"$1" | tr -d ' '; else echo 0; fi; }
+
+stop_transfer() {
+  [ -n "$work" ] && [ -s "$work/transfer" ] || return 0
+  kill "$(cat "$work/transfer")" 2>/dev/null || true
+  rm -f "$work/transfer"
+}
+
+# progress <bytes> <total or nothing>
+progress() {
+  if [ -n "$2" ]; then
+    printf '%s of %s MB (%s%%)' "$(($1 / 1000000))" "$(($2 / 1000000))" "$(($1 * 100 / $2))"
+  else
+    printf '%s MB' "$(($1 / 1000000))"
+  fi
+}
+
+# download_large <url> <file> <total or nothing>
+# Shows how far it is, and goes on where a broken connection stopped. Gives up when nothing arrives for a minute.
+download_large() {
+  how=--resume
+  refused=
+  before=0
+  tries=0
+  since=$(date +%s)
+  shown=$since
+  while :; do
+    rm -f "$work/code" "$work/transfer"
+    (
+      fetch "$1" "$2" "$how" </dev/null 2>"$work/download-error" &
+      echo $! >"$work/transfer"
+      code=0
+      wait $! || code=$?
+      echo "$code" >"$work/code"
+    ) 2>/dev/null &
+    while :; do
+      ended=
+      [ ! -s "$work/code" ] || ended=yes
+      bytes=$(received "$2")
+      now=$(date +%s)
+      if [ "$bytes" -gt "$before" ]; then
+        before=$bytes
+        since=$now
+      fi
+      if [ -t 1 ]; then
+        printf '\r  %s ' "$(progress "$bytes" "$3")"
+      elif [ $((now - shown)) -ge 10 ]; then
+        shown=$now
+        say "  $(progress "$bytes" "$3")"
+      fi
+      [ -z "$ended" ] || break
+      if [ $((now - since)) -ge "$patience" ]; then
+        stop_transfer
+        break
+      fi
+      sleep 1
+    done
+    wait
+    rm -f "$work/transfer"
+    code=1
+    [ ! -s "$work/code" ] || code=$(cat "$work/code")
+    # The exit code alone is not trusted, see `download`.
+    if [ "$bytes" -gt 0 ]; then
+      # A whole file of another size than the server said is for the checksum to judge.
+      if [ "$bytes" = "$3" ] || { [ "$code" -eq 0 ] && { [ -z "$3" ] || [ "$how" = --whole ]; }; }; then
+        [ ! -t 1 ] || printf '\n'
+        return 0
+      fi
+    fi
+    tries=$((tries + 1))
+    why=
+    [ $((now - since)) -lt "$patience" ] || why="nothing arrived for $patience seconds"
+    [ "$tries" -lt 10 ] || why="the connection broke $tries times"
+    # 22 (curl) and 8 (wget): the server answered with an error, such as 404.
+    if [ "$bytes" -eq 0 ] && { [ "$code" -eq 22 ] || [ "$code" -eq 8 ]; }; then
+      refused=yes
+      why=refused
+    fi
+    if [ -n "$why" ]; then
+      [ ! -t 1 ] || printf '\n'
+      return 1
+    fi
+    # 33: this server cannot go on in the middle. More than the whole file means that it began again there.
+    if [ "$code" -eq 33 ] || { [ -n "$3" ] && [ "$bytes" -gt "$3" ]; }; then how=--whole; fi
+    if [ "$how" = --whole ]; then
+      rm -f "$2"
+      before=0
+    fi
+    sleep 2
   done
 }
 
@@ -91,7 +214,8 @@ sha256() {
 
 # The profile that a new terminal reads. Empty for a shell we do not know.
 profile() {
-  case ${SHELL##*/} in
+  shell=${SHELL:-}
+  case ${shell##*/} in
     zsh) printf '%s' "${ZDOTDIR:-$HOME}/.zshrc" ;;
     bash) if [ "$(uname -s)" = Darwin ]; then printf '%s' "$HOME/.bash_profile"; else printf '%s' "$HOME/.bashrc"; fi ;;
     fish) printf '%s' "${XDG_CONFIG_HOME:-$HOME/.config}/fish/conf.d/rufa-coder.fish" ;;
@@ -178,6 +302,7 @@ main() {
   detect_platform
 
   trap cleanup EXIT
+  trap 'exit 129' HUP
   trap 'exit 130' INT
   trap 'exit 143' TERM
   work=$(mktemp -d)
@@ -197,7 +322,10 @@ main() {
     esac
     version=${RUFA_CODER_VERSION:-}
     if [ -z "$version" ]; then
-      download "$base/latest" "$work/latest" || fail "$base does not answer. Check your internet connection and try again."
+      download "$base/latest" "$work/latest" || {
+        [ -z "$refused" ] || fail "$unavailable"
+        fail "$base does not answer. Check your internet connection and try again."
+      }
       version=$(tr -d ' \r\n' <"$work/latest")
     fi
     version=${version#v}
@@ -209,12 +337,19 @@ main() {
       *[!0-9A-Za-z.+-]*) fail "\"$version\" is not a version." ;;
     esac
     archive=rufa-coder-$version-$os-$arch.tar.gz
-    download "$base/v$version/SHA256SUMS" "$work/SHA256SUMS" || fail "version $version was not found at $base."
+    download "$base/v$version/SHA256SUMS" "$work/SHA256SUMS" || {
+      [ -n "$refused" ] || fail "$base does not answer. Check your internet connection and try again."
+      fail "version $version was not found at $base."
+    }
     expected=$(awk -v file="$archive" '$2 == file || $2 == "*" file { print $1; exit }' "$work/SHA256SUMS")
     [ -n "$expected" ] || fail "version $version is not available for $os-$arch yet."
-    say "Downloading Rufa Coder $version for $os-$arch (about 100 MB)…"
-    download "$base/v$version/$archive" "$work/$archive" ||
-      fail "the download stopped. Check your internet connection and run the command again."
+    size=$(size_of "$base/v$version/$archive") || size=
+    say "Downloading Rufa Coder $version for $os-$arch ($(if [ -n "$size" ]; then echo "$((size / 1000000))"; else echo "about 100"; fi) MB)."
+    say "On a slow connection this can take several minutes."
+    download_large "$base/v$version/$archive" "$work/$archive" "$size" || {
+      [ -z "$refused" ] || fail "$unavailable"
+      fail "the download stopped: $why. Check your internet connection and run the command again."
+    }
   fi
 
   # Nothing is written to the install directory before this check passes.

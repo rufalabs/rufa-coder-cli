@@ -461,11 +461,7 @@ export const Plugin = {
           return Permission.Policy.fromRules(agent?.permissions ?? [], session.permissions ?? [])
         }),
       })
-      yield* Effect.forEach(
-        requests,
-        (request) => permission.assert({ ...request, ...Permission.invocation(context) }),
-        { discard: true },
-      )
+      yield* ShellPermissions.authorize(permission, requests, Permission.invocation(context))
       // Local and workspace targets validate the directory upfront so a missing cwd fails before spawning.
       // Paired machines skip the upfront stat RPC (saving 1 full wire RTT per shell call) because the worker
       // validates cwd on spawn; we stat only on spawn failure to report the exact directory error.

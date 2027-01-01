@@ -30,6 +30,7 @@ import {
   permissionShift,
   type PermissionOption,
 } from "./permission.shared"
+import { ALSO_WAITING, permissionNotes } from "../util/permission"
 import { stringWidth } from "../util/string-width"
 import { toolFiletype } from "./tool"
 import { transparent, type RunBlockTheme, type RunFooterTheme } from "./theme"
@@ -158,6 +159,7 @@ export function RunPermissionBody(props: {
   const stage = createMemo(() => state().stage)
   const info = createMemo(() => permissionInfo(props.request, props.directory?.(), props.mono))
   const ft = createMemo(() => toolFiletype(info().file))
+  const notes = createMemo(() => permissionNotes(props.request))
   let scroll: ScrollBoxRenderable | undefined
   const scrollbar = createMemo(() => ({
     visible: !props.mono,
@@ -410,6 +412,16 @@ export function RunPermissionBody(props: {
                       <span style={{ fg: props.theme.muted }}>{info().icon} </span>
                       {info().title}
                     </text>
+                    <Show when={notes().notice}>
+                      <text width="100%" fg={props.theme.permission} wrapMode="word" flexShrink={0}>
+                        {notes().notice}
+                      </text>
+                    </Show>
+                    <Show when={notes().alsoWaiting.length > 0}>
+                      <text width="100%" fg={props.theme.permission} wrapMode="word" flexShrink={0}>
+                        {ALSO_WAITING}
+                      </text>
+                    </Show>
                   </box>
                   <Show
                     when={info().diff}

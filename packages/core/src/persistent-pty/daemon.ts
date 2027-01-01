@@ -1,3 +1,4 @@
+import { Rufa } from "@rufa-coder/util/rufa"
 import { spawn } from "node:child_process"
 import { readFile } from "node:fs/promises"
 import net from "node:net"
@@ -276,6 +277,7 @@ export const makeDaemonTransport = Effect.fn("PersistentPty.makeDaemonTransport"
             detached: true,
             windowsHide: true,
             stdio: "ignore",
+            env: Rufa.toolEnvironment(process.env),
           })
           child.once("spawn", () => {
             child.unref()

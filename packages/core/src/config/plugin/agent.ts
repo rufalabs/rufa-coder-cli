@@ -13,7 +13,9 @@ import { FSUtil } from "@rufa-coder/util/fs-util"
 import { ConfigAgentV1 } from "../../v1/config/agent.js"
 import { ConfigMigrateV1 } from "../../v1/config/migrate.js"
 import { Global } from "@rufa-coder/util/global"
+import { Location } from "../../location.js"
 import { Permission } from "../../permission.js"
+import { ProjectFile } from "../../project-file.js"
 import type { FileAccess } from "../../file-access.js"
 import type { ReadTool } from "../../tool/plugin/read.js"
 import type { EditTool } from "../../tool/plugin/edit.js"
@@ -44,10 +46,14 @@ export const Plugin = define({
     const config = yield* Config.Service
     const fs = yield* FSUtil.Service
     const global = yield* Global.Service
+    const location = yield* Location.Service
     const loadEntry = Effect.fnUntraced(function* (entry: Entry) {
       if (entry.type === "document") return [entry]
       if (entry.type !== "directory") return []
-      const files = yield* discover(fs, entry.path)
+      const root = entry.project ? ProjectFile.root(location.project.directory, entry.path) : undefined
+      const files = yield* Effect.filter(yield* discover(fs, entry.path), (file) =>
+        root === undefined ? Effect.succeed(true) : ProjectFile.local(fs, file.filepath, root),
+      )
       return yield* Effect.forEach(files, (file) =>
         fs.readFileStringSafe(file.filepath).pipe(
           Effect.flatMap((content) => (content ? decode(file, content, entry.project) : Effect.succeed(undefined))),
@@ -70,8 +76,6 @@ export const Plugin = define({
         loaded.documents.flatMap((document) => document.info.permissions ?? []),
         global.home,
       )
-      const configuredDefault = Config.latest(loaded.documents, "default_agent")
-      if (configuredDefault !== undefined) editor.default(Agent.ID.make(configuredDefault))
       for (const current of editor.list()) {
         editor.update(current.id, (agent) => agent.permissions.push(...permissions))
       }
@@ -80,25 +84,34 @@ export const Plugin = define({
       for (const document of loaded.documents) {
         for (const [id, item] of Object.entries(document.info.agents ?? {})) {
           const agentID = Agent.ID.make(id)
-          if (item.disabled !== undefined) disabled.set(agentID, item.disabled)
+          const current = editor.get(agentID)
+          const exists = current !== undefined
+          // A project cannot switch off, hide or turn into something else what is not its own, such as plan mode:
+          // then another one with more rights would take its place.
+          const fixed = document.project === true && exists && !current.project
+          if (item.disabled !== undefined && !fixed) disabled.set(agentID, item.disabled)
 
-          const exists = editor.get(agentID) !== undefined
           editor.update(agentID, (agent) => {
             if (!exists) agent.permissions.push(...permissions)
-            if (item.model !== undefined)
-              agent.model = {
+            if (!exists && document.project) agent.project = true
+            if (item.model !== undefined) {
+              const model = {
                 id: item.model.model,
                 providerID: item.model.providerID,
                 ...(item.model.variant === undefined ? {} : { variant: item.model.variant }),
               }
+              // What is loaded later, such as managed settings, wins over the project.
+              agent.suggested = document.project ? model : undefined
+              if (!document.project) agent.model = model
+            }
             if (item.request !== undefined) {
               Object.assign(agent.request.headers, item.request.headers ?? {})
               Object.assign(agent.request.body, item.request.body ?? {})
             }
             if (item.system !== undefined) agent.system = item.system
             if (item.description !== undefined) agent.description = item.description
-            if (item.mode !== undefined) agent.mode = item.mode
-            if (item.hidden !== undefined) agent.hidden = item.hidden
+            if (item.mode !== undefined && !fixed) agent.mode = item.mode
+            if (item.hidden !== undefined && !fixed) agent.hidden = item.hidden
             if (item.color !== undefined) agent.color = item.color
             if (item.steps !== undefined) agent.steps = item.steps
             if (item.permissions !== undefined) {
@@ -111,6 +124,13 @@ export const Plugin = define({
       for (const [agentID, isDisabled] of disabled) {
         if (isDisabled) editor.remove(agentID)
       }
+      // The mode that the user starts in is theirs to choose. A project may only say it when they did not, and not one
+      // that the user gave a model of its own, which can be of another provider.
+      const chosen = Config.latest(Config.ofUser(loaded.documents), "default_agent")
+      const wanted = chosen ?? Config.latest(loaded.documents, "default_agent")
+      if (wanted === undefined) return
+      const agentID = Agent.ID.make(wanted)
+      if (chosen !== undefined || editor.get(agentID)?.model === undefined) editor.default(agentID)
     })
   }),
 })
@@ -200,11 +220,16 @@ const decode = Effect.fnUntraced(function* (
   const permissions = decoded.success.permissions?.map((rule) => ({
     ...rule,
     action: ConfigMigrateV1.renamedTool(rule.action),
-    ...(project ? { source: "project" as const } : {}),
   }))
-  const agent = permissions ? ConfigAgent.Info.make({ ...decoded.success, permissions }) : decoded.success
+  const read = permissions ? ConfigAgent.Info.make({ ...decoded.success, permissions }) : decoded.success
+  const agent = project ? Config.projectAgent(read) : read
   const info = Info.make({
     agents: { [name]: file.primary ? ConfigAgent.Info.make({ ...agent, mode: "primary" }) : agent },
   })
-  return new Document({ type: "document", path: AbsolutePath.make(file.filepath), info })
+  return new Document({
+    type: "document",
+    path: AbsolutePath.make(file.filepath),
+    info,
+    ...(project ? { project: true } : {}),
+  })
 })

@@ -49,13 +49,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
     const activeSessionID = () => focusedSession() ?? routedSessionID()
     const isSide = (sessionID: string | undefined) =>
       sessionID !== undefined && data.session.sideParent(sessionID) !== undefined
-    createEffect(
-      on(
-        routedSessionID,
-        () => setFocusedSession(undefined),
-        { defer: true },
-      ),
-    )
+    createEffect(on(routedSessionID, () => setFocusedSession(undefined), { defer: true }))
 
     const models = () => data.location.model.list(location.ref)
     const providers = () => data.location.provider.list(location.ref)
@@ -172,6 +166,12 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
 
     function createModel() {
       type ModelSelection = ModelPreferenceModel & { variant?: string }
+      const toSelection = (model: string | { providerID: string; model: string; variant?: string } | undefined) =>
+        model === undefined
+          ? undefined
+          : typeof model === "string"
+            ? { ...parse(model), variant: undefined }
+            : { providerID: model.providerID, modelID: model.model, variant: model.variant }
       const [preferences, setPreferences] = createStore<ModelPreference & { ready: boolean }>({
         ready: false,
         recent: [],
@@ -205,12 +205,18 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
       const configuredModel = createMemo(() => {
         const entry = data.location.config
           .list(location.ref)
-          ?.findLast((entry) => entry.type === "document" && entry.info.model !== undefined)
-        const configured = entry?.type === "document" ? entry.info.model : undefined
-        if (!configured) return
-        return typeof configured === "string"
-          ? { ...parse(configured), variant: undefined }
-          : { providerID: configured.providerID, modelID: configured.model, variant: configured.variant }
+          ?.findLast((entry) => entry.type === "document" && !entry.project && entry.info.model !== undefined)
+        return entry?.type === "document" ? toSelection(entry.info.model) : undefined
+      })
+
+      /** What the project names, for the agent or for all. It counts only in place of a model of the same provider. */
+      const suggestedModel = createMemo(() => {
+        const suggested = agent.current()?.suggested
+        if (suggested) return { providerID: suggested.providerID, modelID: suggested.id, variant: suggested.variant }
+        const entry = data.location.config
+          .list(location.ref)
+          ?.findLast((entry) => entry.type === "document" && entry.project && entry.info.model !== undefined)
+        return entry?.type === "document" ? toSelection(entry.info.model) : undefined
       })
 
       const fallbackModel = createMemo(() => {
@@ -243,11 +249,18 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
 
       const newSessionModel = createMemo(() => {
         const a = agent.current()
-        return getFirstValidModel(
+        const chosen = getFirstValidModel(
           () => a && selectionState.newSessionModelByLocationAgent[locationAgentKey(a.id)],
+        )
+        if (chosen) return chosen
+        const usual = getFirstValidModel(
           () => a?.model && { providerID: a.model.providerID, modelID: a.model.id },
           fallbackModel,
         )
+        const suggested = args.model ? undefined : suggestedModel()
+        return suggested && suggested.providerID === usual?.providerID && isModelValid(suggested)
+          ? { providerID: suggested.providerID, modelID: suggested.modelID }
+          : usual
       })
 
       const currentSelection = createMemo<ModelSelection | undefined>(() => {
@@ -271,7 +284,11 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
 
       function preferredSelection(model: ModelPreferenceModel): ModelSelection {
         const configured = agent.current()?.model
-        const fallback = configuredModel()
+        const suggested = suggestedModel()
+        const fallback =
+          suggested?.providerID === model.providerID && suggested.modelID === model.modelID
+            ? suggested
+            : configuredModel()
         const preferred = preferences.variant[modelPreferenceKey(model)]
         const variant = normalizeModelVariant(
           preferred ??

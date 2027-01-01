@@ -61,7 +61,7 @@ Returns: nothing
 
 - `Location.PublicRef`: `{ directory: string }`
 - `Model.Ref`: `{ id: string; providerID: string; variant?: string }`
-- `Permission.Rule`: `{ action: string; resource: string; effect: "allow" | "deny" | "ask"; source?: "default" | "project" }`
+- `Permission.Rule`: `{ action: string; resource: string; effect: "allow" | "deny" | "ask"; source?: "default" | "project" | "project-agent" }`
 - `Permission.Ruleset`: `Permission.Rule[]`
 - `Session.Info`: `{ id, parentID, fork, projectID, agent, model, cost, tokens, outcome, time, title, subpath, metadata, permissions, revert, location }`
 - `SessionsResponse`: `{ data: Session.Info[]; cursor: { previous, next } }`

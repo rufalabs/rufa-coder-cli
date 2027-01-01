@@ -6,7 +6,6 @@ import os from "os"
 import path from "path"
 import { define } from "@rufa-coder/plugin/effect/plugin"
 import { Effect } from "effect"
-import { ChildProcess } from "effect/process"
 import { FileDiff } from "@rufa-coder/schema/file-diff"
 import { Base, BranchList, FileStatus, Info, Mode } from "@rufa-coder/schema/vcs"
 import { AppProcess } from "@rufa-coder/util/process"
@@ -14,7 +13,7 @@ import { Environment } from "../../environment/index.js"
 import { Location } from "../../location.js"
 import type { Adapter, BranchOptions, DiffOptions, Untracked } from "../../vcs.js"
 import { DiffError } from "../../vcs.js"
-import { gitExecutable } from "../../util/git-executable.js"
+import { SafeGit } from "../../git/safe.js"
 import {
   chunksByFile,
   emptyPatch,
@@ -46,9 +45,7 @@ export const Plugin = define({
         name: "Git",
         init: (input) =>
           Effect.gen(function* () {
-            const result = yield* processes.run(
-              ChildProcess.make(gitExecutable(), ["init"], { cwd: input.worktree, stdin: "ignore" }),
-            )
+            const result = yield* SafeGit.start(processes, [input.worktree], ["init"], { cwd: input.worktree })
             if (result.exitCode !== 0) return yield* Effect.fail(new Error("Git initialization failed"))
           }),
         info: () => adapter.info(),
@@ -118,6 +115,8 @@ function make(proc: AppProcess.Interface, input: { directory: string; worktree: 
     }),
     diff: Effect.fn("VcsGit.diff")(function* (mode: Mode, options?: DiffOptions) {
       const git = ctx.git
+      // Otherwise it would look as if nothing had changed.
+      yield* git.usable(ctx.directory)
       if (mode === "working") {
         return yield* track(ctx, (yield* git.hasHead(ctx.directory)) ? "HEAD" : undefined, options)
       }
@@ -168,18 +167,6 @@ interface Ctx {
 
 type GitOps = ReturnType<typeof makeGit>
 
-// Unlike the snapshot repository, this is the user's checkout: line endings and symlinks follow its own config, as
-// `git status` does, or every CRLF checkout and symlink placeholder reads as changed.
-const cfg = [
-  "--no-optional-locks",
-  "-c",
-  "core.fsmonitor=false",
-  "-c",
-  "core.longpaths=true",
-  "-c",
-  "core.quotepath=false",
-] as const
-
 const kind = (code: string): Kind => {
   if (code === "??") return "added"
   if (code.includes("U")) return "modified"
@@ -208,15 +195,9 @@ const count = (value: string) => {
 function makeGit(proc: AppProcess.Interface, env?: Record<string, string>) {
   const run = Effect.fnUntraced(
     function* (args: string[], opts: { cwd: string; maxOutputBytes?: number }) {
-      const result = yield* proc.run(
-        ChildProcess.make(gitExecutable(), [...cfg, ...args], {
-          cwd: opts.cwd,
-          env,
-          extendEnv: true,
-          stdin: "ignore",
-        }),
-        { maxOutputBytes: opts.maxOutputBytes },
-      )
+      const place = SafeGit.find(opts.cwd)
+      if (!place) return yield* new SafeGit.Unusable({ message: "This folder is not a git repository." })
+      const result = yield* SafeGit.run(proc, place, args, { ...opts, env })
       return {
         exitCode: result.exitCode,
         text: () => result.stdout.toString("utf8"),
@@ -225,6 +206,18 @@ function makeGit(proc: AppProcess.Interface, env?: Record<string, string>) {
     },
     Effect.orElseSucceed(() => ({ exitCode: 1, text: () => "", truncated: false })),
   )
+
+  /** Fails with a sentence for the user when git cannot answer here at all. */
+  const usable = (cwd: string) =>
+    Effect.gen(function* () {
+      const place = SafeGit.find(cwd)
+      if (!place) return
+      // Only a newer format can be too new for this git.
+      if (!(yield* SafeGit.settings(proc, place)).some(([name]) => name.startsWith("extensions."))) return
+      const result = yield* SafeGit.run(proc, place, ["rev-parse", "--git-dir"], { cwd })
+      if (result.exitCode !== 0)
+        return yield* new SafeGit.Unusable({ message: "Rufa Coder cannot open this git repository." })
+    }).pipe(Effect.mapError((error) => new DiffError({ message: error.message })))
 
   const text = Effect.fnUntraced(function* (args: string[], opts: { cwd: string }) {
     return (yield* run(args, opts)).text()
@@ -508,6 +501,7 @@ function makeGit(proc: AppProcess.Interface, env?: Record<string, string>) {
   })
 
   return {
+    usable,
     branch,
     branches,
     base,

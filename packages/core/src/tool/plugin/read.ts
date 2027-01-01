@@ -7,6 +7,8 @@ import { Effect, Schema } from "effect"
 import { FSUtil } from "@rufa-coder/util/fs-util"
 import { Flag } from "../../flag.js"
 import { FileAccess } from "../../file-access.js"
+import { FileMutation } from "../../file-mutation.js"
+import { FileSeen } from "../../file-seen.js"
 import { InstructionDiscovery } from "../../instruction-discovery.js"
 import { Permission } from "../../permission.js"
 import { SessionInstructions } from "../../session/instructions.js"
@@ -125,11 +127,19 @@ export const Plugin = {
                 return { output, path: input.path }
               }
 
-              const read = (target: FileAccess.Target) =>
-                ReadToolFileSystem.read(target.environment.files, target.absolute, target.resource, {
-                  offset: input.offset,
-                  limit: input.limit,
-                })
+              // Taken before the text itself, so that a save in between is not taken for something the model has seen.
+              const read = Effect.fnUntraced(function* (target: FileAccess.Target) {
+                const seen = yield* FileSeen.look(target.environment.files, target.absolute)
+                const content = yield* ReadToolFileSystem.read(
+                  target.environment.files,
+                  target.absolute,
+                  target.resource,
+                  { offset: input.offset, limit: input.limit },
+                )
+                if (seen !== undefined && content.type !== "directory")
+                  FileSeen.note(context.sessionID, FileMutation.fileKey(target), seen)
+                return content
+              })
 
               const requested = yield* access.authorizeRead(input.path, context)
               const result = yield* read(requested).pipe(
@@ -235,16 +245,7 @@ export const Plugin = {
         return []
       const target = yield* access.resolve({ path: join(root, relative(dirname(root), miss.requested.absolute)) })
       if (!(yield* Environment.exists(target.environment.files, target.absolute))) return []
-      const readable = yield* permission.allows(
-        {
-          action: "read",
-          resources: [target.resource],
-          save: ["*"],
-          ...Permission.invocation(miss.context),
-        },
-        { aliases: FileAccess.aliases([target]) },
-      )
-      if (!readable) return []
+      if (!(yield* access.readable([target], miss.context))) return []
       return [isAbsolute(miss.input) || miss.input.startsWith("~/") ? target.absolute : target.resource]
     })
 

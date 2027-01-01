@@ -5,6 +5,7 @@
  *
  * Secrets go to the tool through its standard input, because other users can read a process's arguments.
  */
+import { TrustedExecutable } from "./trusted-executable.js"
 import { existsSync } from "node:fs"
 import path from "node:path"
 
@@ -62,7 +63,8 @@ export function make(options: Options): Keychain {
   if (options.platform === "linux") {
     // Without a session bus there is no keyring to talk to, and some versions of the tool would try to start one.
     if (!options.command && !options.environment.DBUS_SESSION_BUS_ADDRESS) return none
-    const command = options.command ?? "secret-tool"
+    const command = options.command ?? TrustedExecutable.find("secret-tool", [process.cwd()])
+    if (!command) return none
     const attributes = (account: string) => ["service", service, "account", account]
     return verified({
       write: async (account, secret) =>
@@ -111,7 +113,10 @@ async function execute(command: string, args: readonly string[], options: { inpu
   // Loaded on use: runtimes without processes never reach this.
   const { spawn } = await import("node:child_process")
   return new Promise<string | undefined>((resolve) => {
-    const child = spawn(command, args, { stdio: ["pipe", "pipe", "ignore"] })
+    const child = spawn(command, args, {
+      stdio: ["pipe", "pipe", "ignore"],
+      env: { ...process.env, ...TrustedExecutable.environment([process.cwd()]) },
+    })
     const chunks: Buffer[] = []
     const timer = setTimeout(() => {
       child.kill("SIGKILL")

@@ -20,6 +20,7 @@ import { PatchTool } from "@rufa-coder/core/tool/plugin/patch"
 import { elsewhere } from "./fixture/target-environment"
 import { withTempDir } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
+import { seen } from "./lib/seen"
 import { executeTool, registerToolPlugin, toolIdentity } from "./lib/tool"
 
 const patchToolNode = makeLocationNode({
@@ -136,7 +137,12 @@ describe("patch across two environments", () => {
       return Effect.gen(function* () {
         yield* Effect.promise(() => fs.writeFile(file, "here\n"))
         // A file already at the destination is what a rename that only changes case finds.
-        yield* session.other.files.write(file, new TextEncoder().encode("old\n"))
+        const old = new TextEncoder().encode("old\n")
+        yield* session.other.files.write(file, old)
+        yield* seen(Session.ID.make("ses_patch_target_environment_test"), file, {
+          environment: session.other.id,
+          bytes: old,
+        })
 
         expect(
           yield* patch(yield* Tool.Service, [

@@ -4,7 +4,6 @@ import os from "os"
 import path from "path"
 import { Brand } from "@rufa-coder/util/brand"
 import { Cause, Context, Deferred, Effect, Exit, Layer, Option, PlatformError, Schedule, Schema } from "effect"
-import { ChildProcess } from "effect/process"
 import { AbsolutePath, RelativePath } from "./schema.js"
 import { FSUtil } from "@rufa-coder/util/fs-util"
 import { AppProcess } from "@rufa-coder/util/process"
@@ -12,16 +11,20 @@ import { makeGlobalNode } from "@rufa-coder/util/effect/app-node"
 import { FileDiff } from "@rufa-coder/schema/file-diff"
 import { KeyedMutex } from "./effect/keyed-mutex.js"
 import { VcsPatch } from "./vcs/patch.js"
-import { gitExecutable } from "./util/git-executable.js"
+import { SafeGit } from "./git/safe.js"
 
 export class Repository extends Schema.Class<Repository>("Git.Repository")({
   worktree: AbsolutePath,
   gitDirectory: AbsolutePath,
   commonDirectory: AbsolutePath,
+  /** Rufa Coder made it, for snapshots. Any other repository is a project's, and its settings are not used. */
+  store: Schema.optional(Schema.Literal(true)),
 }) {}
 
 // Included from $GIT_DIR/config via include.path (git >= 1.7.10); Rufa Coder owns
 // this file entirely, so updates are plain rewrites with no config parsing.
+const largeFiles = ["ls-files", "-s", "-z", "--", ":(attr:filter=lfs)"]
+const placeholder = "version https://git-lfs.github.com/spec/"
 const snapshotConfigFile = "rufa-coder.gitconfig"
 const snapshotConfigInclude = `[include]
 	path = ${snapshotConfigFile}
@@ -151,7 +154,7 @@ export interface Interface {
       repository: Repository
       directory: AbsolutePath
       ref?: string
-    }) => Effect.Effect<Repository, WorktreeError>
+    }) => Effect.Effect<{ readonly repository: Repository; readonly notices: readonly string[] }, WorktreeError>
     readonly remove: (input: {
       repository: Repository
       directory: AbsolutePath
@@ -167,6 +170,10 @@ export interface Interface {
   }
   readonly tree: {
     readonly capture: (input: CaptureInput) => Effect.Effect<TreeID, OperationError>
+    readonly repositories: (input: {
+      repository: Repository
+      tree: TreeID
+    }) => Effect.Effect<readonly RelativePath[], OperationError>
     readonly files: (input: {
       repository: Repository
       from: TreeID
@@ -180,8 +187,10 @@ export interface Interface {
       paths?: readonly RelativePath[]
       maxTotalPatchBytes?: number
     }) => Effect.Effect<readonly FileDiff.Info[], OperationError>
+    /** `source` is the project's repository, which the store takes the content of large files from. */
     readonly restore: (input: {
       repository: Repository
+      source?: Repository
       files: ReadonlyMap<RelativePath, TreeID>
     }) => Effect.Effect<void, OperationError>
   }
@@ -205,27 +214,14 @@ const layer = Layer.effect(
   Effect.gen(function* () {
     const fs = yield* FSUtil.Service
     const proc = yield* AppProcess.Service
+    yield* Effect.sync(() => SafeGit.sweep())
     const locks = KeyedMutex.makeUnsafe<string>()
     const locked = <A, E, R>(repository: Repository, effect: Effect.Effect<A, E, R>) =>
       locks.withLock(repository.gitDirectory)(effect)
 
     const discover = Effect.fn("Git.repo.discover")(function* (input: AbsolutePath) {
-      const dotgit = yield* fs.up({ targets: [".git"], start: input, mode: "first" }).pipe(
-        Effect.map((matches) => matches[0]),
-        Effect.orElseSucceed(() => undefined),
-      )
-      if (!dotgit) return undefined
-
-      const cwd = path.dirname(dotgit)
-      const result = yield* run(cwd, proc, ["rev-parse", "--git-dir", "--git-common-dir", "--show-toplevel"])
-      const [gitDir, commonDir, topLevel] = result.text.split(/\r?\n/)
-      if (!gitDir || !commonDir) return undefined
-
-      return new Repository({
-        worktree: AbsolutePath.make(topLevel ? resolvePath(cwd, topLevel) : cwd),
-        gitDirectory: AbsolutePath.make(resolvePath(cwd, gitDir)),
-        commonDirectory: AbsolutePath.make(resolvePath(cwd, commonDir)),
-      })
+      const place = SafeGit.find(input)
+      return place && repositoryOf(place)
     })
 
     const stamp = (target: string) =>
@@ -274,12 +270,12 @@ const layer = Layer.effect(
       return [gitDir, commonDir, head, ...files, ...stamps].join("\0")
     })
 
-    const command = (cwd: string, args: string[]) =>
-      execute(cwd, proc, args).pipe(Effect.mapError((cause) => new CommandError({ args, cause })))
+    const command = (repository: Repository, args: string[]) =>
+      execute(proc, repository, args).pipe(Effect.mapError((cause) => new CommandError({ args, cause })))
 
     const remote = Effect.fn("Git.remote.get")(function* (repository: Repository, name = "origin") {
       const args = ["remote", "get-url", name]
-      const result = yield* command(repository.worktree, args)
+      const result = yield* command(repository, args)
       // Exit 2: no such remote.
       if (result.exitCode === 2) return undefined
       if (result.exitCode !== 0) return yield* new CommandError({ args, exitCode: result.exitCode })
@@ -288,7 +284,7 @@ const layer = Layer.effect(
 
     const roots = Effect.fn("Git.history.rootCommits")(function* (repository: Repository) {
       const args = ["rev-list", "--max-parents=0", "HEAD"]
-      const result = yield* command(repository.worktree, args)
+      const result = yield* command(repository, args)
       if (result.exitCode === 0)
         return result.text
           .split("\n")
@@ -296,19 +292,19 @@ const layer = Layer.effect(
           .filter(Boolean)
           .toSorted()
       // `rev-parse -q --verify` exits 1 only when HEAD doesn't resolve, i.e. it is unborn.
-      const verify = yield* command(repository.worktree, ["rev-parse", "-q", "--verify", "HEAD"])
+      const verify = yield* command(repository, ["rev-parse", "-q", "--verify", "HEAD"])
       if (verify.exitCode === 1) return []
       return yield* new CommandError({ args, exitCode: result.exitCode })
     })
 
     const head = Effect.fn("Git.history.head")(function* (repository: Repository) {
-      const result = yield* run(repository.worktree, proc, ["rev-parse", "HEAD"])
+      const result = yield* run(proc, repository, ["rev-parse", "HEAD"])
       if (result.exitCode !== 0) return undefined
       return result.text.trim() || undefined
     })
 
     const branch = Effect.fn("Git.history.branch")(function* (repository: Repository) {
-      const result = yield* run(repository.worktree, proc, ["symbolic-ref", "--quiet", "--short", "HEAD"])
+      const result = yield* run(proc, repository, ["symbolic-ref", "--quiet", "--short", "HEAD"])
       if (result.exitCode !== 0) return undefined
       return result.text.trim() || undefined
     })
@@ -317,17 +313,24 @@ const layer = Layer.effect(
       repository: Repository,
       remoteName = "origin",
     ) {
-      const result = yield* run(repository.worktree, proc, ["symbolic-ref", `refs/remotes/${remoteName}/HEAD`])
+      const result = yield* run(proc, repository, ["symbolic-ref", `refs/remotes/${remoteName}/HEAD`])
       if (result.exitCode !== 0) return undefined
       return result.text.trim().replace(new RegExp(`^refs/remotes/${remoteName}/`), "") || undefined
     })
 
+    /** Only for the copies of repositories that Rufa Coder fetched into its own folder, whose settings git wrote itself. */
     const operation = Effect.fnUntraced(function* (
       operation: OperationError["operation"],
       directory: AbsolutePath,
       args: string[],
     ) {
-      const result = yield* execute(directory, proc, args).pipe(Effect.mapError(spawnFailure(operation, directory)))
+      const result = yield* started(
+        SafeGit.start(proc, [], args, {
+          cwd: directory,
+          // The user's own login for a private repository.
+          env: { ...pick(["GH_TOKEN", "GITHUB_TOKEN", "GITLAB_TOKEN"]), GIT_LFS_SKIP_SMUDGE: "1" },
+        }),
+      ).pipe(Effect.mapError(spawnFailure(operation, directory)))
       if (result.exitCode === 0) return
       return yield* commandFailure(operation, directory, result)
     })
@@ -388,28 +391,29 @@ const layer = Layer.effect(
       yield* operation("reset", repository.worktree, ["reset", "--hard", revision])
     })
 
-    const repositoryArgs = (repository: Repository, args: string[]) => [
-      "--git-dir",
-      repository.gitDirectory,
-      "--work-tree",
-      repository.worktree,
-      ...args,
-    ]
-
     const repositoryRun = (
       operationName: OperationError["operation"],
       repository: Repository,
       args: string[],
       options?: RepositoryOptions,
     ) =>
-      proc
-        .run(
-          spawnGit(repository.worktree, repositoryArgs(repository, args), {
-            env: options?.index ? { ...options.env, GIT_INDEX_FILE: options.index } : options?.env,
-          }),
-          { stdin: options?.stdin, maxOutputBytes: options?.maxOutputBytes },
-        )
-        .pipe(Effect.mapError(spawnFailure(operationName, repository.worktree)))
+      (repository.store
+        ? SafeGit.start(proc, [repository.worktree], args, {
+            cwd: repository.worktree,
+            ...options,
+            env: {
+              GIT_DIR: repository.gitDirectory,
+              GIT_WORK_TREE: repository.worktree,
+              ...options?.env,
+              ...(options?.index ? { GIT_INDEX_FILE: options.index } : {}),
+            },
+          })
+        : SafeGit.run(proc, repository, args, {
+            cwd: repository.worktree,
+            ...options,
+            env: { ...options?.env, ...(options?.index ? { GIT_INDEX_FILE: options.index } : {}) },
+          })
+      ).pipe(Effect.mapError(spawnFailure(operationName, repository.worktree)))
 
     const repositoryOperation = Effect.fnUntraced(function* (
       operationName: OperationError["operation"],
@@ -454,6 +458,7 @@ const layer = Layer.effect(
         worktree: input.worktree,
         gitDirectory: input.gitDirectory,
         commonDirectory: input.gitDirectory,
+        store: true,
       })
       const expectedFormat = input.seed ? yield* objectFormat(input.seed) : "sha1"
       return yield* locked(
@@ -530,6 +535,12 @@ const layer = Layer.effect(
     })
 
     const objectFormat = Effect.fn("Git.repo.objectFormat")(function* (repository: Repository) {
+      if (!repository.store) {
+        const entries = yield* SafeGit.settings(proc, repository).pipe(
+          Effect.mapError(spawnFailure("create", repository.worktree)),
+        )
+        return SafeGit.setting(entries, "extensions.objectformat")?.toLowerCase() || "sha1"
+      }
       // Git records non-SHA-1 formats directly in the repository's own config, so skip spawning git when absent.
       const config = yield* readText(path.join(repository.commonDirectory, "config"))
       if (config !== undefined && !/objectformat/i.test(config)) return "sha1"
@@ -564,7 +575,12 @@ const layer = Layer.effect(
       // or init.defaultObjectFormat=sha256 cannot override it while keeping compatibility with older Git.
       yield* repositoryOperation(
         "create",
-        new Repository({ worktree: input.worktree, gitDirectory: input.directory, commonDirectory: input.directory }),
+        new Repository({
+          worktree: input.worktree,
+          gitDirectory: input.directory,
+          commonDirectory: input.directory,
+          store: true,
+        }),
         input.format === "sha1"
           ? ["-c", "init.defaultObjectFormat=sha1", "init"]
           : ["init", `--object-format=${input.format}`],
@@ -591,7 +607,12 @@ const layer = Layer.effect(
         .pipe(Effect.mapError(operationError("Failed to configure shared Git objects")))
       const index = path.join(input.directory, "index")
       yield* seedIndex(
-        new Repository({ worktree: input.worktree, gitDirectory: input.directory, commonDirectory: input.directory }),
+        new Repository({
+          worktree: input.worktree,
+          gitDirectory: input.directory,
+          commonDirectory: input.directory,
+          store: true,
+        }),
         input.seed,
         index,
       ).pipe(
@@ -949,6 +970,9 @@ const layer = Layer.effect(
             preparedStores.add(input.repository.gitDirectory)
             yield* sweepTemporaryIndexes(input.repository)
             yield* ensureSnapshotConfig(input.repository)
+            yield* keepLargeFiles(input).pipe(
+              Effect.catch((error) => Effect.logWarning("could not check large files", { message: error.message })),
+            )
           }
           return yield* attemptCapture(input).pipe(
             Effect.catch((error) =>
@@ -965,6 +989,66 @@ const layer = Layer.effect(
           )
         }),
       )
+
+    const hasLarge = (store: Repository, source: Repository | undefined, oid: string) =>
+      [store, ...(source ? [source] : [])].some((item) => SafeGit.large(item.commonDirectory, oid) !== undefined)
+
+    /** The large files among entries as `ls-files -s` and `ls-tree` list them, with the name of their content. */
+    const pointers = Effect.fnUntraced(function* (repository: Repository, entries: string) {
+      const listed = nuls(entries).flatMap((line) => {
+        const found = line.match(/^100\d+ (?:blob )?([0-9a-f]+)(?: 0)?\t(.*)$/s)
+        return found ? [{ object: found[1]!, file: RelativePath.make(found[2]!) }] : []
+      })
+      if (listed.length === 0) return []
+      const ask = (command: string, items: readonly { readonly object: string }[]) =>
+        repositoryRun("list_files", repository, ["cat-file", command], {
+          stdin: items.map((item) => item.object).join("\n") + "\n",
+        }).pipe(Effect.map((result) => result.stdout))
+      const sizes = (yield* ask("--batch-check", listed)).toString("utf8").split("\n")
+      const small = listed.filter((_, index) => Number(sizes[index]?.match(/ blob (\d+)$/)?.[1] ?? Infinity) < 1024)
+      if (small.length === 0) return []
+      const contents = yield* ask("--batch", small)
+      let at = 0
+      return small.flatMap((item) => {
+        const end = contents.indexOf(10, at)
+        const size = Number(
+          contents
+            .subarray(at, end)
+            .toString("utf8")
+            .match(/ blob (\d+)$/)?.[1] ?? 0,
+        )
+        const text = contents.subarray(end + 1, end + 1 + size).toString("utf8")
+        at = end + size + 2
+        const oid = text.startsWith(placeholder) ? text.match(/^oid sha256:([0-9a-f]{64})$/m)?.[1] : undefined
+        return oid === undefined ? [] : [{ file: item.file, oid }]
+      })
+    })
+
+    /**
+     * A snapshot has a large file only as the name of its content, which is in the repository's own store of large files. Where
+     * that one does not have it, such as after `git lfs prune`, the content is taken into the snapshots now. Otherwise undo
+     * could only bring back the placeholder. A file that changes later is taken in by the same filter when it is captured.
+     */
+    const keepLargeFiles = Effect.fnUntraced(function* (input: CaptureInput) {
+      const store = input.repository
+      const found = yield* pointers(store, (yield* repositoryOperation("refresh", store, largeFiles)).text)
+      const lost = yield* Effect.filter(
+        found,
+        ({ file, oid }) => {
+          const here = path.join(store.worktree, file)
+          if (file.includes("\n") || hasLarge(store, input.ignores, oid)) return Effect.succeed(false)
+          return Effect.all([fs.isFile(here), isPlaceholder(here)]).pipe(
+            Effect.map(([present, empty]) => present && !empty),
+          )
+        },
+        { concurrency: 8 },
+      )
+      // The filter puts the content into the store of its repository, which is the one of the snapshots here.
+      if (lost.length > 0)
+        yield* repositoryOperation("refresh", store, ["hash-object", "--stdin-paths"], {
+          stdin: lost.map((item) => item.file).join("\n") + "\n",
+        })
+    })
 
     /**
      * Only an index Git itself cannot read is rebuilt, decided by exit status rather
@@ -1051,6 +1135,17 @@ const layer = Layer.effect(
           input.to,
         ])).text,
       ).map((file) => RelativePath.make(file))
+    })
+
+    /** The folders in a tree that are repositories of their own. Of these it has only the commit, not the files. */
+    const treeRepositories = Effect.fn("Git.tree.repositories")(function* (input: {
+      repository: Repository
+      tree: TreeID
+    }) {
+      const result = yield* repositoryOperation("list_files", input.repository, ["ls-tree", "-r", "-z", input.tree])
+      return nuls(result.text).flatMap((line) =>
+        line.startsWith("160000 ") ? [RelativePath.make(line.slice(line.indexOf("\t") + 1))] : [],
+      )
     })
 
     const treeDiff = Effect.fn("Git.tree.diff")(function* (input: {
@@ -1212,12 +1307,46 @@ const layer = Layer.effect(
       return new Set(listed)
     })
 
+    /**
+     * Large files whose content the repository has only as a link to somewhere else; see `SafeGit.large`. They are not brought
+     * back, since that would copy a file from outside the project into it.
+     */
+    const linkedLarge = Effect.fnUntraced(function* (
+      store: Repository,
+      source: Repository,
+      files: ReadonlyMap<RelativePath, TreeID>,
+    ) {
+      const lfs = path.join(source.commonDirectory, "lfs", "objects")
+      if (!(yield* fs.existsSafe(lfs))) return new Set<RelativePath>()
+      const found = yield* Effect.forEach(new Set(files.values()), (tree) =>
+        repositoryOperation("restore", store, ["ls-tree", "-r", "-z", "--full-tree", tree]).pipe(
+          Effect.flatMap((result) => {
+            const lines = nuls(result.text).filter(
+              (line) => files.get(RelativePath.make(line.slice(line.indexOf("\t") + 1))) === tree,
+            )
+            return pointers(store, lines.join("\0"))
+          }),
+        ),
+      )
+      return new Set(
+        (yield* Effect.filter(found.flat(), ({ oid }) =>
+          hasLarge(store, source, oid)
+            ? Effect.succeed(false)
+            : fs.existsSafe(path.join(lfs, oid.slice(0, 2), oid.slice(2, 4), oid)),
+        )).map((item) => item.file),
+      )
+    })
+
     /** Batched paths cost one ls-tree and one checkout per source tree instead of two processes per file. */
     const restore = Effect.fn("Git.tree.restore")(
-      (input: { repository: Repository; files: ReadonlyMap<RelativePath, TreeID> }) =>
+      (given: { repository: Repository; source?: Repository; files: ReadonlyMap<RelativePath, TreeID> }) =>
         locked(
-          input.repository,
+          given.repository,
           Effect.gen(function* () {
+            const foreign = given.source ? yield* linkedLarge(given.repository, given.source, given.files) : undefined
+            const input = foreign?.size
+              ? { ...given, files: new Map([...given.files].filter(([file]) => !foreign.has(file))) }
+              : given
             if (!input.files.size) return
             if (!canBatchRestore([...input.files.keys()]))
               return yield* Effect.forEach(
@@ -1467,28 +1596,37 @@ const layer = Layer.effect(
       })
     }
 
+    /** A large file whose content is not here: a few lines that name it. */
+    const isPlaceholder = (file: string) =>
+      fs.stat(file).pipe(
+        Effect.flatMap((info) => (Number(info.size) < 1024 ? fs.readFileString(file) : Effect.succeed(""))),
+        Effect.map((text) => text.startsWith(placeholder)),
+        Effect.orElseSucceed(() => false),
+      )
+
     const worktreeRun = Effect.fnUntraced(function* (
-      operation: "create" | "remove" | "list",
-      repository: Repository,
+      operation: "create" | "remove",
+      place: SafeGit.Place,
       args: string[],
-      worktreeDirectory?: AbsolutePath,
-      cwd = repository.worktree,
+      directory: AbsolutePath,
+      options?: {
+        readonly more?: readonly string[]
+        readonly env?: Record<string, string>
+        readonly large?: readonly string[]
+      },
     ) {
-      const result = yield* proc
-        .run(spawnGit(cwd, args, { stdin: "ignore" }))
-        .pipe(
-          Effect.mapError(
-            (cause) => new WorktreeError({ operation, directory: worktreeDirectory, message: cause.message, cause }),
-          ),
-        )
+      const result = yield* SafeGit.run(proc, place, args, { cwd: place.worktree, ...options }).pipe(
+        Effect.mapError((cause) => new WorktreeError({ operation, directory, message: cause.message, cause })),
+      )
       if (result.exitCode === 0) return result.stdout.toString("utf8")
       const message = result.stderr.toString("utf8").trim() || result.stdout.toString("utf8").trim() || "Git failed"
-      return yield* new WorktreeError({
-        operation,
-        directory: worktreeDirectory,
-        message,
-        forceRequired: operation === "remove" && /contains modified or untracked files|is dirty/i.test(message),
-      })
+      return yield* new WorktreeError({ operation, directory, message })
+    })
+    /** The main working copy, whose list names all others. */
+    const main = (repository: Repository): SafeGit.Place => ({
+      worktree: repository.worktree,
+      gitDirectory: repository.commonDirectory,
+      commonDirectory: repository.commonDirectory,
     })
 
     const worktreeCreate = Effect.fn("Git.worktree.create")(function* (input: {
@@ -1496,19 +1634,69 @@ const layer = Layer.effect(
       directory: AbsolutePath
       ref?: string
     }) {
+      const { repository, directory } = input
+      const failed = (message: string, cause?: unknown) =>
+        new WorktreeError({ operation: "create", directory, message, ...(cause === undefined ? {} : { cause }) })
+      const commit = (yield* worktreeRun(
+        "create",
+        repository,
+        ["rev-parse", "--verify", "--end-of-options", `${input.ref ?? "HEAD"}^{commit}`],
+        directory,
+      )).trim()
+      const list = path.join(repository.commonDirectory, "worktrees")
+      yield* fs.ensureDir(list).pipe(Effect.mapError((cause) => failed("The repository cannot be written to", cause)))
+      // First without its files: a filter that turns them into what they are is the user's, never the repository's.
       yield* worktreeRun(
         "create",
-        input.repository,
-        ["worktree", "add", "--detach", "--", input.directory, input.ref ?? "HEAD"],
-        input.directory,
+        main(repository),
+        ["worktree", "add", "--no-checkout", "--detach", "--", directory, commit],
+        directory,
+        {
+          more: ["worktrees"],
+        },
       )
-      const repository = yield* discover(input.directory)
-      if (repository) return repository
-      return yield* new WorktreeError({
-        operation: "create",
-        directory: input.directory,
-        message: "Created worktree could not be opened",
-      })
+      return yield* Effect.gen(function* () {
+        const dot = path.join(directory, ".git")
+        const named = (yield* readText(dot))?.match(/^gitdir:\s*(.+?)\s*$/m)?.[1]
+        if (!named) return yield* failed("Created worktree could not be opened")
+        // It belongs to the repository itself, not to the folder that git was given for this call.
+        const gitDirectory = path.join(list, path.basename(named))
+        yield* fs
+          .writeFileString(dot, `gitdir: ${gitDirectory}\n`)
+          .pipe(Effect.mapError((cause) => failed("Created worktree could not be opened", cause)))
+        const created = yield* discover(directory)
+        if (!created || created.commonDirectory !== repository.commonDirectory)
+          return yield* failed("Created worktree could not be opened")
+        // Git replaces it with its usual lock beside it.
+        const env = { GIT_INDEX_FILE: path.join(created.gitDirectory, "index") }
+        // First only the list of files, to know which of them are large.
+        yield* worktreeRun("create", created, ["read-tree", "--reset", "HEAD"], directory, { env })
+        const listed = yield* worktreeRun("create", created, largeFiles, directory)
+        const large = yield* pointers(created, listed).pipe(
+          Effect.mapError((cause) => failed("The large files could not be listed", cause)),
+        )
+        yield* worktreeRun("create", created, ["read-tree", "-u", "--reset", "HEAD"], directory, {
+          env,
+          large: large.map((item) => item.oid),
+        })
+        const missing = yield* Effect.filter(large, ({ file }) => isPlaceholder(path.join(directory, file)), {
+          concurrency: 8,
+        })
+        return {
+          repository: created,
+          notices:
+            missing.length > 0
+              ? ["Large files were not downloaded. Run `git lfs pull` in the new copy if you trust this project."]
+              : [],
+        }
+      }).pipe(
+        // No half copy stays behind.
+        Effect.tapError(() =>
+          worktreeRun("remove", main(repository), ["worktree", "remove", "--force", "--force", directory], directory, {
+            more: ["worktrees"],
+          }).pipe(Effect.ignore),
+        ),
+      )
     })
 
     const worktreeRemove = Effect.fn("Git.worktree.remove")(function* (input: {
@@ -1516,26 +1704,46 @@ const layer = Layer.effect(
       directory: AbsolutePath
       force: boolean
     }) {
-      yield* worktreeRun(
-        "remove",
-        input.repository,
-        ["worktree", "remove", ...(input.force ? ["--force"] : []), input.directory],
-        input.directory,
-        input.repository.commonDirectory,
-      )
+      const { repository, directory } = input
+      if (!input.force) {
+        // Git would look itself, with the settings of the repository.
+        const copy = yield* discover(directory)
+        const changes = copy ? yield* worktreeRun("remove", copy, ["status", "--porcelain"], directory) : ""
+        if (changes)
+          return yield* new WorktreeError({
+            operation: "remove",
+            directory,
+            message: `'${directory}' contains modified or untracked files, use --force to delete it`,
+            forceRequired: true,
+          })
+      }
+      yield* worktreeRun("remove", main(repository), ["worktree", "remove", "--force", directory], directory, {
+        more: ["worktrees"],
+      })
     })
 
     const worktreeList = Effect.fn("Git.worktree.list")(function* (repository: Repository) {
-      return (yield* worktreeRun("list", repository, ["worktree", "list", "--porcelain"]))
-        .split("\n")
-        .filter((line) => line.startsWith("worktree "))
-        .map(
-          (line, index) =>
-            new Worktree({
-              directory: AbsolutePath.make(resolvePath(repository.worktree, line.slice("worktree ".length).trim())),
-              kind: index === 0 ? "main" : "linked",
-            }),
-        )
+      const common = repository.commonDirectory
+      const list = path.join(common, "worktrees")
+      const names = yield* fs.readDirectory(list).pipe(Effect.orElseSucceed(() => [] as string[]))
+      const linked = yield* Effect.forEach(names.toSorted(), (name) =>
+        readText(path.join(list, name, "gitdir")).pipe(
+          Effect.map((file) => file?.trim()),
+          Effect.map((file) => (file ? path.dirname(path.resolve(path.join(list, name), file)) : undefined)),
+        ),
+      )
+      const first =
+        repository.gitDirectory === common
+          ? repository.worktree
+          : path.basename(common) === ".git"
+            ? path.dirname(common)
+            : common
+      return [
+        new Worktree({ directory: AbsolutePath.make(first), kind: "main" }),
+        ...linked.flatMap((directory) =>
+          directory ? [new Worktree({ directory: AbsolutePath.make(directory), kind: "linked" })] : [],
+        ),
+      ]
     })
 
     return Service.of({
@@ -1545,7 +1753,7 @@ const layer = Layer.effect(
       sync: { fetchRemotes: fetch, fetchBranch, checkoutRemoteBranch: checkout, resetHard: reset },
       worktree: { create: worktreeCreate, remove: worktreeRemove, list: worktreeList },
       index: { ignored },
-      tree: { capture: captureTree, files: treeFiles, diff: treeDiff, restore },
+      tree: { capture: captureTree, files: treeFiles, repositories: treeRepositories, diff: treeDiff, restore },
       objects: { pack: packObjects },
     })
   }),
@@ -1583,25 +1791,18 @@ function commandFailure(
   })
 }
 
-function run(cwd: string, proc: AppProcess.Interface, args: string[]) {
-  return execute(cwd, proc, args).pipe(Effect.orElseSucceed(() => ({ exitCode: 1, text: "", stderr: "" })))
-}
-
-function spawnGit(
-  cwd: string,
-  args: string[],
-  options?: { readonly env?: Record<string, string>; readonly stdin?: "ignore" },
-) {
-  return ChildProcess.make(gitExecutable(), args, {
-    cwd,
-    ...(options?.env === undefined ? {} : { env: options.env }),
-    extendEnv: true,
-    ...(options?.stdin === undefined ? {} : { stdin: options.stdin }),
+const repositoryOf = (place: SafeGit.Place) =>
+  new Repository({
+    worktree: AbsolutePath.make(place.worktree),
+    gitDirectory: AbsolutePath.make(place.gitDirectory),
+    commonDirectory: AbsolutePath.make(place.commonDirectory),
   })
-}
 
-function execute(cwd: string, proc: AppProcess.Interface, args: string[]) {
-  return proc.run(spawnGit(cwd, args, { stdin: "ignore" })).pipe(
+const pick = (names: readonly string[]) =>
+  Object.fromEntries(names.flatMap((name) => (process.env[name] === undefined ? [] : [[name, process.env[name]]])))
+
+const started = <E, R>(effect: Effect.Effect<AppProcess.RunResult, E, R>) =>
+  effect.pipe(
     Effect.map(
       (result) =>
         ({
@@ -1611,7 +1812,12 @@ function execute(cwd: string, proc: AppProcess.Interface, args: string[]) {
         }) satisfies Result,
     ),
   )
-}
+
+const execute = (proc: AppProcess.Interface, repository: Repository, args: string[]) =>
+  started(SafeGit.run(proc, repository, args, { cwd: repository.worktree }))
+
+const run = (proc: AppProcess.Interface, repository: Repository, args: string[]) =>
+  execute(proc, repository, args).pipe(Effect.orElseSucceed(() => ({ exitCode: 1, text: "", stderr: "" })))
 
 function isNotDirectory(error: PlatformError.PlatformError) {
   const cause = error.reason.cause
@@ -1688,12 +1894,4 @@ function pathGroups(paths: readonly RelativePath[]) {
 
 function uniqueSuffix() {
   return `${process.pid}-${Math.random().toString(36).slice(2)}`
-}
-
-function resolvePath(cwd: string, value: string) {
-  const trimmed = value.replace(/[\r\n]+$/, "")
-  if (!trimmed) return cwd
-  const normalized = FSUtil.windowsPath(trimmed)
-  if (path.isAbsolute(normalized)) return path.normalize(normalized)
-  return path.resolve(cwd, normalized)
 }

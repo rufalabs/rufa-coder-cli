@@ -55,6 +55,9 @@ export interface Interface extends State.Transformable<Editor> {
    */
   readonly files: (input: CompareInput) => Effect.Effect<readonly RelativePath[], Error>
 
+  /** Folders that are repositories of their own. A snapshot does not hold their files. */
+  readonly repositories: (snapshot: ID) => Effect.Effect<readonly RelativePath[], Error>
+
   /**
    * Generate structured per-file diffs between two captured trees. `context`
    * controls unchanged lines around each unified diff hunk.
@@ -75,6 +78,7 @@ const noop: Interface = {
   reload: () => Effect.void,
   capture: () => Effect.undefined,
   files: () => Effect.succeed([]),
+  repositories: () => Effect.succeed([]),
   diff: () => Effect.succeed([]),
   restore: () => Effect.void,
 }
@@ -107,7 +111,7 @@ const layer = Layer.effect(
         const gitDirectory = AbsolutePath.make(
           path.join(global.data, "snapshot", location.project.id, Hash.fast(worktree)),
         )
-        const existing = new Git.Repository({ worktree, gitDirectory, commonDirectory: gitDirectory })
+        const existing = new Git.Repository({ worktree, gitDirectory, commonDirectory: gitDirectory, store: true })
         // A store whose object format differs from the project's can't read its objects; `create` replaces it.
         const reusable =
           (yield* fs.existsSafe(path.join(gitDirectory, "HEAD"))) &&
@@ -216,6 +220,13 @@ const layer = Layer.effect(
       return changed.filter((file) => !skipped.has(file))
     })
 
+    const repositories = Effect.fn("Snapshot.repositories")(function* (snapshot: ID) {
+      const repo = yield* repository.pipe(Effect.mapError((cause) => failure("files", cause)))
+      return yield* git.tree
+        .repositories({ repository: repo.snapshotRepository, tree: Git.TreeID.make(snapshot) })
+        .pipe(Effect.mapError((cause) => failure("files", cause)))
+    })
+
     const diff = Effect.fn("Snapshot.diff")(function* (input: DiffInput) {
       if (input.from === input.to || input.paths?.length === 0) return []
       const compared = yield* comparison("diff", input)
@@ -250,11 +261,15 @@ const layer = Layer.effect(
       if (!enabled()) return yield* new Error({ operation: "restore", message: "Snapshots are disabled" })
       const repo = yield* repository.pipe(Effect.mapError((cause) => failure("restore", cause)))
       yield* git.tree
-        .restore({ repository: repo.snapshotRepository, files: yield* plan(repo.worktree, input) })
+        .restore({
+          repository: repo.snapshotRepository,
+          source: repo.source,
+          files: yield* plan(repo.worktree, input),
+        })
         .pipe(Effect.mapError((cause) => failure("restore", cause)))
     })
 
-    return Service.of({ transform: state.transform, reload: state.reload, capture, files, diff, restore })
+    return Service.of({ transform: state.transform, reload: state.reload, capture, files, repositories, diff, restore })
   }).pipe(Effect.withSpan("Snapshot.boot")),
 )
 

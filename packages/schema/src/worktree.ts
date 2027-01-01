@@ -29,6 +29,9 @@ export interface RemoveInput extends Schema.Schema.Type<typeof RemoveInput> {}
 
 export const Info = Schema.Struct({
   directory: AbsolutePath,
+  notices: optional(Schema.Array(Schema.String)).annotate({
+    description: "Sentences for the user, such as why the start command was not run.",
+  }),
 }).annotate({ identifier: "Worktree.Info" })
 export interface Info extends Schema.Schema.Type<typeof Info> {}
 

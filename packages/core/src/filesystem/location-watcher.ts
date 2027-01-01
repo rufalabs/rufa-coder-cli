@@ -37,11 +37,6 @@ const layer = Layer.effect(
           const vcs = resolved ? yield* fs.realPath(resolved).pipe(Effect.orElseSucceed(() => resolved)) : undefined
           if (vcs) return { path: path.join(vcs, "HEAD"), aliases: [".git", vcs, ...(resolved ? [resolved] : [])] }
         }
-        if (location.vcs?.type === "hg") {
-          const store = location.vcs.store
-          const vcs = yield* fs.realPath(store).pipe(Effect.orElseSucceed(() => store))
-          return { path: path.join(vcs, "branch"), aliases: [".hg", vcs] }
-        }
       }).pipe(
         Effect.withSpan("LocationWatcher.target", { attributes: { directory: location.directory } }),
         Effect.catchCause((cause) =>

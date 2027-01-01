@@ -32,14 +32,14 @@ it.live("edits saved permissions through PATCH", () =>
 
     const session = Schema.decodeUnknownSync(SessionResponse)(
       (yield* request("/api/session", "POST", {
-        permissions: [{ action: "deploy", resource: "*", effect: "ask" }],
+        permissions: [{ action: "edit", resource: "*", effect: "ask" }],
       })).body,
     )
     // Saved permissions are only created by answering "always", so save two through the real request flow.
     for (const resource of ["src/*", "docs/*"]) {
       const asked = Schema.decodeUnknownSync(AskResponse)(
         (yield* request(`/api/session/${session.data.id}/permission`, "POST", {
-          action: "deploy",
+          action: "edit",
           resources: [resource],
           save: [resource],
         })).body,
@@ -58,7 +58,7 @@ it.live("edits saved permissions through PATCH", () =>
     expect(updated.status).toBe(200)
     expect(Schema.decodeUnknownSync(SavedResponse)(updated.body).data).toMatchObject({
       id: src.id,
-      action: "deploy",
+      action: "edit",
       resource: "src/allowed.ts",
     })
     expect(

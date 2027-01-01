@@ -9,8 +9,15 @@ import { useTheme, useThemes } from "../../context/theme"
 import type { PermissionReply, PermissionRequest } from "@rufa-coder/client"
 import { SplitBorder } from "../../ui/border"
 import { useData } from "../../context/data"
+import { useRoute } from "../../context/route"
 import { filetype } from "../../util/filetype"
-import { permissionAlwaysLines, permissionOptionLabel, permissionPresentation } from "../../util/permission"
+import {
+  ALSO_WAITING,
+  permissionAlwaysLines,
+  permissionNotes,
+  permissionOptionLabel,
+  permissionPresentation,
+} from "../../util/permission"
 import { getScrollAcceleration } from "../../util/scroll"
 import { useConfig, useCursorStyle } from "../../config"
 import { Keymap } from "../../context/keymap"
@@ -141,6 +148,13 @@ export function PermissionPrompt(props: {
   })
 
   const theme = useTheme()
+  const { navigate } = useRoute()
+  const notes = permissionNotes(props.request)
+  for (const sessionID of notes.alsoWaiting) void data.session.permission.sync(sessionID).catch(() => undefined)
+  // Without those that were answered in the meantime.
+  const alsoWaiting = createMemo(() =>
+    notes.alsoWaiting.filter((sessionID) => (data.session.permission.list(sessionID)?.length ?? 0) > 0),
+  )
 
   function reply(value: PermissionReply, message?: string) {
     void data.session.permission
@@ -184,7 +198,7 @@ export function PermissionPrompt(props: {
             ) : props.request.action === "external_directory" && !current.external ? (
               <Show when={current.lines.length > 0}>
                 <box paddingLeft={1} gap={1}>
-                  <text fg={theme.text.muted}>Patterns</text>
+                  <text fg={theme.text.muted}>Files and folders</text>
                   <box>
                     <For each={current.lines}>{(line) => <text fg={theme.text.base}>{line}</text>}</For>
                   </box>
@@ -237,6 +251,16 @@ export function PermissionPrompt(props: {
                   <text fg={theme.text.base}>{current.title}</text>
                 </box>
               </Show>
+              <Show when={notes.notice}>
+                <text fg={theme.text.feedback.warning.base} paddingLeft={2}>
+                  {notes.notice}
+                </text>
+              </Show>
+              <Show when={alsoWaiting().length > 0}>
+                <text fg={theme.text.feedback.warning.base} paddingLeft={2}>
+                  {ALSO_WAITING}
+                </text>
+              </Show>
             </box>
           )
 
@@ -269,18 +293,22 @@ export function PermissionPrompt(props: {
                   </LongText>
                 </Show>
               )}
-              options={
-                props.request.save?.length
-                  ? {
-                      once: permissionOptionLabel("once"),
-                      always: permissionOptionLabel("always"),
-                      reject: permissionOptionLabel("reject"),
-                    }
-                  : { once: permissionOptionLabel("once"), reject: permissionOptionLabel("reject") }
-              }
+              options={{
+                once: permissionOptionLabel("once"),
+                ...(props.request.save?.length ? { always: permissionOptionLabel("always") } : {}),
+                reject: permissionOptionLabel("reject"),
+                ...(notes.alsoWaiting.length > 0 ? { other: "Open other session" } : {}),
+              }}
               escapeKey="reject"
               fullscreen
               onSelect={(option) => {
+                if (option === "other") {
+                  // This question stays open. The other one is answered or rejected where it was asked.
+                  const sessionID = alsoWaiting()[0]
+                  if (sessionID) navigate({ type: "session", sessionID })
+                  else toast.show({ message: "The other session no longer waits for an answer.", variant: "info" })
+                  return
+                }
                 if (option === "always") {
                   reply("always")
                   return

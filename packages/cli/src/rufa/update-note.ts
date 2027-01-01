@@ -35,13 +35,19 @@ function read(data: string): { readonly latest: string; readonly at: number } | 
 }
 
 /** Looks for a newer version when the last look is a day old. Never fails, and never makes anybody wait. */
-export async function look(input: { readonly data: string; readonly version: string; readonly now?: number }) {
+export async function look(input: {
+  readonly data: string
+  readonly version: string
+  readonly now?: number
+  /** For tests. Otherwise Rufa's website. */
+  readonly site?: string
+}) {
   if (process.env[variable] === "1" || !numbers(input.version)) return
   const now = input.now ?? Date.now()
   const known = read(input.data)
   if (known && now - known.at < day && now >= known.at) return
   try {
-    const response = await fetch(`${Rufa.site}/coder/download/latest`, {
+    const response = await fetch(`${input.site ?? Rufa.site}/coder/download/latest`, {
       headers: { "User-Agent": `${Brand.app}/${input.version}` },
       redirect: "error",
       signal: AbortSignal.timeout(3_000),

@@ -328,15 +328,16 @@ export const layer = Layer.effect(
       native: boolean,
     ) {
       const agent = native ? undefined : yield* agents.get(Agent.ID.make("compaction"))
+      const wanted = Model.suggested(agent?.model ?? context.model.ref, agent?.suggested)
       const model =
-        (agent?.model &&
-          (yield* models
-            .resolve({ ...context.session, model: agent.model }, catalog.available, {
-              kind: "compaction",
-              agent: agent.id,
-            })
-            .pipe(Effect.orElseSucceed(() => undefined)))) ??
-        context.model
+        (agent === undefined || wanted === undefined || wanted === context.model.ref
+          ? undefined
+          : yield* models
+              .resolve({ ...context.session, model: wanted }, catalog.available, {
+                kind: "compaction",
+                agent: agent.id,
+              })
+              .pipe(Effect.orElseSucceed(() => undefined))) ?? context.model
       const ceiling = modelCeiling(model, buffer)
       // An unknown window never triggers auto compaction, but the compaction request still needs a size to aim for.
       const cap = Number.isFinite(ceiling)

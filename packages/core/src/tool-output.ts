@@ -18,6 +18,8 @@ export const DIRECTORY = "tool-output"
 
 export const fileName = (timestamp?: number) => "tool_" + Identifier.create(false, timestamp)
 
+export const isFileName = (name: string) => /^tool_[0-9a-f]{12}/.test(name)
+
 type Result = Tool.NormalizedResult
 
 type Limits = {
@@ -50,7 +52,7 @@ class Cleanup extends Context.Service<Cleanup, { readonly wake: () => void }>()(
 
 const listToolOutputs = (fs: FSUtil.Interface, directory: string) =>
   fs.readDirectory(directory).pipe(
-    Effect.map((entries) => entries.filter((entry) => /^tool_[0-9a-f]{12}/.test(entry))),
+    Effect.map((entries) => entries.filter(isFileName)),
     Effect.orElseSucceed(() => []),
   )
 

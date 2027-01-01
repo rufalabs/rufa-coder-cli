@@ -146,25 +146,23 @@ test("a tool of an MCP server or a plugin asks first, with its owner, its name a
   }
 }, 60_000)
 
-test('"always" is for one tool of one server or plugin, also in the next start', async () => {
+test('an answer counts once, and "always" is neither offered nor kept', async () => {
   await using run = await setup()
-  const names = async (cli: Awaited<ReturnType<typeof open>>, decision: "always" | "reject", ...tools: string[]) =>
-    (
-      await cli.ask(
-        tools.map((name) => call(name)),
-        decision,
-      )
-    ).map((item) => item.action)
+  const cli = await open(run)
   {
-    await using cli = await open(run)
-    expect(await names(cli, "always", "one_run_command", "one_run_command")).toEqual(["one_run_command"])
+    await using _ = cli
+    // An older window may still send "always".
+    const asked = await cli.ask(
+      [call("one_run_command"), call("one_run_command"), call("deploy"), call("deploy")],
+      "always",
+    )
+    expect(asked.map((item) => item.action)).toEqual(["one_run_command", "one_run_command", "deploy", "deploy"])
+    expect(asked.map((item) => item.save)).toEqual([undefined, undefined, undefined, undefined])
   }
-  await using cli = await open(run)
-  expect(await names(cli, "reject", "one_run_command")).toEqual([])
-  for (const other of ["one_read_only", "two_run_command", "run_command", "deploy"])
-    expect(await names(cli, "reject", other)).toEqual([other])
-  expect(await names(cli, "always", "deploy", "deploy", "one_run_command")).toEqual(["deploy"])
-  expect(await names(cli, "reject", "run_command")).toEqual(["run_command"])
+  await using next = await open(run)
+  // A "no" ends the turn, so each has one of its own.
+  for (const name of ["one_run_command", "deploy"])
+    expect((await next.ask([call(name)], "reject")).map((item) => item.action)).toEqual([name])
 }, 90_000)
 
 test("a sub-agent asks too", async () => {
@@ -254,9 +252,15 @@ test("a project cannot loosen it, also after the user said yes to the project", 
       "three_run_command",
     ])
     expect(run.ran("two", "run_command", calls[3]!.id)).toBe(true)
-    // The rest of the project's rules work: its yes covers commands.
+    // Nor can it allow a command. The rest of its rules work: its yes covers changes to files.
     run.state.turns = []
-    expect(await cli.ask([{ turn: { name: "shell", input: { command: "true" } } }], "reject")).toEqual([])
+    const command = await cli.ask([{ turn: { name: "shell", input: { command: "true" } } }], "reject")
+    expect(command.map((item) => item.action)).toEqual(["shell"])
+    run.state.turns = []
+    expect(await cli.ask([{ turn: { name: "write", input: { path: "new.txt", content: "new" } } }], "reject")).toEqual(
+      [],
+    )
+    expect(existsSync(path.join(run.box.project, "new.txt"))).toBe(true)
   }
   for (const name of ["one_run_command", "deploy"]) {
     const refused = call(name)

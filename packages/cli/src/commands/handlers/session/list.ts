@@ -1,3 +1,4 @@
+import { TrustedExecutable } from "@rufa-coder/util/trusted-executable"
 import { RufaCoder, type SessionInfo } from "@rufa-coder/client"
 import { Service } from "@rufa-coder/client/effect/service"
 import { Effect, Option, Stream } from "effect"
@@ -64,12 +65,14 @@ const handler = Effect.fn("cli.session.list")(function* (
     const pager = yield* processService
       .spawn(
         ChildProcess.make(
-          process.platform === "win32" ? "cmd" : "less",
+          process.platform === "win32" ? "cmd" : (TrustedExecutable.find("less", [process.cwd()]) ?? "/nowhere/less"),
           process.platform === "win32" ? ["/c", "more"] : ["-R", "-S"],
           {
             stdin: Stream.make(new TextEncoder().encode(output)),
             stdout: "inherit",
             stderr: "inherit",
+            env: TrustedExecutable.environment([process.cwd()]),
+            extendEnv: true,
           },
         ),
       )

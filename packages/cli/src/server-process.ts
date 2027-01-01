@@ -132,7 +132,8 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
             ),
             file: process.env.RUFA_CODER_CONFIG,
             content: process.env.RUFA_CODER_CONFIG_CONTENT,
-            trust: ProjectTrust.allowsAll() ? undefined : ProjectTrust.file(global.data),
+            trust: ProjectTrust.file(global.data),
+            trustAll: ProjectTrust.allowsAll(),
           },
           instructions: {
             claude: !(
@@ -201,7 +202,8 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
               const server = yield* launch.pipe(Effect.catchIf(addressInUse, () => Effect.void))
               if (server !== undefined) return server
             }
-            const owner = port === undefined ? undefined : yield* PortOwner.describe(port, hostname)
+            // The lookup alone takes half a second on a Mac, and several times that on a busy one.
+            const owner = port === undefined ? undefined : yield* PortOwner.describe(port, hostname, "5 seconds")
             const range =
               port === undefined || owner !== undefined ? undefined : yield* PortOwner.reserved(port, hostname)
             return yield* Effect.fail(

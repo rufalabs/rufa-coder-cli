@@ -24,6 +24,8 @@ type SubstituteInput = ParseSource & {
   /** A project's settings get no variable that holds Rufa Coder's own secrets. Until the user trusts the project, they
    * get no variable and no file at all. */
   access?: "all" | "project" | "none"
+  /** Whether a project's settings may take the content of a file, which no question is asked about. */
+  readable?: (file: string) => Effect.Effect<boolean>
   /** Collects the resolved path of every {file:path} the text reads. */
   references?: Set<string>
 }
@@ -106,6 +108,10 @@ const substituteTokens = Effect.fnUntraced(function* (input: SubstituteInput) {
 
     const filePath = replaceEnv(match[1], input.env, false, access)
     const resolvedPath = path.resolve(configDir, FSUtil.expandHome(filePath, Global.Path.home))
+    if (access === "project" && !(yield* input.readable?.(resolvedPath) ?? Effect.succeed(false))) {
+      cursor = index + token.length
+      continue
+    }
     input.references?.add(resolvedPath)
     // Like a missing {env:VAR}, a missing or unreadable file substitutes empty so one stale secret
     // reference cannot take down every Location that loads this config.

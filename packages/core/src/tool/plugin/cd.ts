@@ -63,7 +63,7 @@ export const Plugin = {
                   ? yield* ctx.worktree.list({ projectID: ctx.location.project.id })
                   : []
                 if (!worktrees.some((worktree) => FSUtil.contains(worktree.directory, target.absolute)))
-                  yield* access.authorizeExternal([target], context, { cd: true })
+                  yield* access.authorizeExternal([target], context, { metadata: { cd: true } })
               }
 
               const type = yield* Environment.typeFollowing(target.environment.files, target.absolute).pipe(

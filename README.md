@@ -24,9 +24,9 @@ git clone https://github.com/rufalabs/rufa-coder-cli.git && cd rufa-coder-cli &&
 Both install the same program: one file, `rufa`, in `~/.local/bin`, after its download has been checked against the
 published SHA-256 checksum. No `sudo` is needed.
 
-| | With curl | With git |
-| --- | --- | --- |
-| Update | `curl -fsSL https://rufalabs.ai/install.sh \| sh` | `cd rufa-coder-cli && git pull && ./install` |
+|           | With curl                                                           | With git                                     |
+| --------- | ------------------------------------------------------------------- | -------------------------------------------- |
+| Update    | `curl -fsSL https://rufalabs.ai/install.sh \| sh`                   | `cd rufa-coder-cli && git pull && ./install` |
 | Uninstall | `curl -fsSL https://rufalabs.ai/install.sh \| sh -s -- --uninstall` | `cd rufa-coder-cli && ./install --uninstall` |
 
 Uninstalling keeps your settings and sessions.
@@ -68,8 +68,9 @@ The [user guide](docs/guide.md) covers settings, long sessions and problems.
 ## Safety
 
 - **This version does not hide passwords or keys found in your files.** Keep permission prompts on and don't use it with production secrets.
-  What the agent reads in a file or gets from a command is sent to the model. Rufa Coder asks before it reads a `.env` file,
-  but not before it reads other files.
+  What the agent reads in a file or gets from a command is sent to the model. Rufa Coder reads the files of
+  your project without asking, except files that usually hold secrets, such as `.env`, `*.key` and `*.pem`. Before it reads
+  anything outside the project, it asks each time.
 - **Commands and edits ask first.** Rufa Coder shows each command and each change and waits for your answer. `--auto` turns
   the questions off, so use it only where a mistake does no harm. Each tool of an MCP server or a plugin asks as well.
 - **MCP servers:** do not give a server a name that begins with `schedule`, `cron`, `automation` or `rufa_code`. Rufa's
@@ -79,9 +80,11 @@ The [user guide](docs/guide.md) covers settings, long sessions and problems.
 - **Some files ask on their own.** "Always allow" for edits does not cover files outside the project, git hooks, shell
   profiles, SSH files and the settings of Rufa Coder.
 - **Projects cannot switch things on by themselves.** When a project brings its own Rufa Coder settings, such as plugins,
-  MCP servers, permissions or another model provider, Rufa Coder lists them and asks once whether to use them. Settings of
-  a project never change where your Rufa key is sent. Say yes only if you know who wrote them: a plugin is a program that
-  runs as you.
+  MCP servers, permissions or another model provider, Rufa Coder lists them and asks whether to use them. It asks again
+  when they change, but does not notice a change in other files that a plugin or an MCP server of the project loads or
+  runs. Settings of a project never change where your Rufa key is sent, and never allow a command, a file
+  that usually holds secrets or an address on the internet without a question. Say yes only if you know who wrote them: a plugin is a program that runs as you, inside Rufa Coder, and it
+  can see your keys, including your Rufa key.
 - **Your login** is kept in the keychain of macOS or Linux, or else in a file that only you can read. It is never
   printed, and commands that the agent runs do not get it in their environment. A command you allow runs as you, though,
   and could read it like any other of your files.

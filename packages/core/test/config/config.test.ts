@@ -292,7 +292,10 @@ describe("Config", () => {
           await fs.writeFile(path.join(project, "rufa-coder.json"), JSON.stringify({ shell: "project" }))
           // The global dir is also the server's base configuration, so its ancestors stay out.
           await fs.writeFile(path.join(tmp.path, "rufa-coder.json"), JSON.stringify({ shell: "ancestor" }))
-          await fs.writeFile(path.join(tmp.path, ".rufa-coder", "rufa-coder.json"), JSON.stringify({ shell: "ancestor" }))
+          await fs.writeFile(
+            path.join(tmp.path, ".rufa-coder", "rufa-coder.json"),
+            JSON.stringify({ shell: "ancestor" }),
+          )
         }).pipe(
           Effect.andThen(
             Effect.gen(function* () {
@@ -492,8 +495,18 @@ describe("Config", () => {
       const remove = () => reg("delete", "HKLM\\SOFTWARE\\Policies\\rufa-coder", "/f", "/reg:64")
       const write = (text: string) =>
         expect(
-          reg("add", "HKLM\\SOFTWARE\\Policies\\rufa-coder", "/v", "Config", "/t", "REG_SZ", "/d", text, "/f", "/reg:64")
-            .exitCode,
+          reg(
+            "add",
+            "HKLM\\SOFTWARE\\Policies\\rufa-coder",
+            "/v",
+            "Config",
+            "/t",
+            "REG_SZ",
+            "/d",
+            text,
+            "/f",
+            "/reg:64",
+          ).exitCode,
         ).toBe(0)
       remove()
       try {
@@ -602,7 +615,8 @@ describe("Config", () => {
             return names(yield* config.entries())
           })
           const integration = Integration.ID.make("rufa-coder")
-          expect(names(yield* config.entries())).toEqual(["wellknown", "global", "project"])
+          // A project brings no provider.
+          expect(names(yield* config.entries())).toEqual(["wellknown", "global", undefined])
           expect(
             yield* updated(
               config.integration!(
@@ -614,11 +628,11 @@ describe("Config", () => {
                 }),
               ),
             ),
-          ).toEqual(["console", "wellknown", "global", "project"])
+          ).toEqual(["console", "wellknown", "global", undefined])
           expect(yield* updated(config.integration!(integration, undefined))).toEqual([
             "wellknown",
             "global",
-            "project",
+            undefined,
           ])
         }).pipe(
           Effect.provide(testLayer(project, global, project, undefined, undefined, credentialNode, wellknownNode)),
@@ -2013,12 +2027,12 @@ describe("Config", () => {
         Effect.gen(function* () {
           yield* Effect.promise(() =>
             Promise.all([
-              fs.writeFile(
-                path.join(tmp.path, "rufa-coder.json"),
+              Bun.write(
+                path.join(tmp.path, "global", "rufa-coder.json"),
                 JSON.stringify({ $schema: "base", providers: { base: provider } }),
               ),
-              fs.writeFile(
-                path.join(tmp.path, "rufa-coder.jsonc"),
+              Bun.write(
+                path.join(tmp.path, "global", "rufa-coder.jsonc"),
                 `{
                   // Later global files override scalar fields while retaining providers.
                   "$schema": "last",
@@ -2035,11 +2049,11 @@ describe("Config", () => {
             expect(documents.map((document) => document.type)).toEqual(["document", "document"])
             expect(documents.map((document) => document.info.$schema)).toEqual(["base", "last"])
             expect(documents[0]).toBeInstanceOf(Document)
-            expect(documents[0]?.path).toBe(AbsolutePath.make(path.join(tmp.path, "rufa-coder.json")))
+            expect(documents[0]?.path).toBe(AbsolutePath.make(path.join(tmp.path, "global", "rufa-coder.json")))
             expect(documents[1]?.info.providers?.last).toBeInstanceOf(ConfigProvider.Info)
 
             yield* Effect.promise(() =>
-              fs.writeFile(path.join(tmp.path, "rufa-coder.jsonc"), JSON.stringify({ $schema: "changed" })),
+              Bun.write(path.join(tmp.path, "global", "rufa-coder.jsonc"), JSON.stringify({ $schema: "changed" })),
             )
             expect(
               (yield* config.entries())
@@ -2064,9 +2078,9 @@ describe("Config", () => {
           Effect.gen(function* () {
             yield* Effect.promise(() =>
               Promise.all([
-                fs.writeFile(path.join(tmp.path, "token.txt"), 'file\n"token"\n'),
-                fs.writeFile(
-                  path.join(tmp.path, "rufa-coder.jsonc"),
+                Bun.write(path.join(tmp.path, "global", "token.txt"), 'file\n"token"\n'),
+                Bun.write(
+                  path.join(tmp.path, "global", "rufa-coder.jsonc"),
                   `{
                       // Ignored reference: {file:.}
                       "username": "user-{env:RUFA_CODER_TEST_MISSING}",
@@ -2201,8 +2215,8 @@ describe("Config", () => {
       Effect.flatMap((tmp) =>
         Effect.gen(function* () {
           yield* Effect.promise(() =>
-            fs.writeFile(
-              path.join(tmp.path, "rufa-coder.json"),
+            Bun.write(
+              path.join(tmp.path, "global", "rufa-coder.json"),
               JSON.stringify({
                 shell: "/bin/zsh",
                 default_agent: "reviewer",
@@ -2298,12 +2312,12 @@ describe("Config", () => {
             expect(documents[0]?.info.snapshots).toBe(false)
             expect(documents[0]?.info.share).toBe("auto")
             expect(documents[0]?.info.permissions).toEqual([
-              { action: "shell", resource: "*", effect: "ask", source: "project" },
-              { action: "edit", resource: "*.md", effect: "allow", source: "project" },
-              { action: "edit", resource: "*", effect: "deny", source: "project" },
-              { action: "question", resource: "*", effect: "deny", source: "project" },
-              { action: "webfetch", resource: "*", effect: "ask", source: "project" },
-              { action: "webfetch", resource: "https://en.wikipedia.org/*", effect: "allow", source: "project" },
+              { action: "shell", resource: "*", effect: "ask" },
+              { action: "edit", resource: "*.md", effect: "allow" },
+              { action: "edit", resource: "*", effect: "deny" },
+              { action: "question", resource: "*", effect: "deny" },
+              { action: "webfetch", resource: "*", effect: "ask" },
+              { action: "webfetch", resource: "https://en.wikipedia.org/*", effect: "allow" },
             ])
             expect(documents[0]?.info.agents?.reviewer).toMatchObject({
               system: "Review changes.",

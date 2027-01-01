@@ -23,6 +23,7 @@ import { location } from "./fixture/location"
 import { withTempDir } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
 import { permissionLayer } from "./lib/permission"
+import { seen } from "./lib/seen"
 
 const invocation: FileAccess.Invocation = {
   sessionID: Session.ID.make("ses_file_write_test"),
@@ -30,6 +31,8 @@ const invocation: FileAccess.Invocation = {
   messageID: SessionMessage.ID.make("msg_file_write_test"),
   id: Tool.CallID.make("call-file-write"),
 }
+
+const other: FileAccess.Invocation = { ...invocation, sessionID: Session.ID.make("ses_file_write_other") }
 
 // Reach approval synchronously in the unlocked case, rather than depending on filesystem promise timing.
 const synchronousReads: EnvironmentFilesTransform = () => ({
@@ -45,12 +48,14 @@ const synchronousReads: EnvironmentFilesTransform = () => ({
 })
 
 describe("FileWrite", () => {
-  it.live("serializes approvals across Locations and releases the lock on interruption", () =>
+  it.live("an open question in one Location holds up no other, and leaves nothing behind when it is interrupted", () =>
     withTempDir((tmp) =>
       Effect.scoped(
         Effect.gen(function* () {
           const target = path.join(tmp.path, "shared.txt")
           yield* Effect.promise(() => fs.writeFile(target, "before"))
+          yield* seen(invocation.sessionID, target)
+          yield* seen(other.sessionID, target)
           const firstApproval = yield* Deferred.make<void>()
           const secondApproval = yield* Deferred.make<void>()
           const assertions: Permission.AssertInput[] = []
@@ -97,17 +102,12 @@ describe("FileWrite", () => {
             .write({ path: "shared.txt", content: "first" }, invocation)
             .pipe(Effect.forkScoped)
           yield* Deferred.await(firstApproval)
-          const second = yield* secondWrite
-            .write({ path: "shared.txt", content: "second" }, invocation)
-            .pipe(Effect.forkScoped)
-          yield* Effect.yieldNow
-          expect(yield* Deferred.isDone(secondApproval)).toBe(false)
-
+          yield* secondWrite.write({ path: "shared.txt", content: "second" }, other)
+          expect(yield* Deferred.isDone(secondApproval)).toBe(true)
           yield* Fiber.interrupt(first)
-          yield* Deferred.await(secondApproval)
-          yield* Fiber.join(second)
           expect(assertions).toHaveLength(2)
           expect(assertions[1]?.metadata).toMatchObject({
+            alsoWaiting: [invocation.sessionID],
             files: [{ file: "shared.txt", patch: expect.stringMatching(/-before[\s\S]*\+second/) }],
           })
           expect(yield* Effect.promise(() => fs.readFile(target, "utf8"))).toBe("second")

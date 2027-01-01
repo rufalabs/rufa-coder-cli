@@ -18,6 +18,7 @@ import { Project } from "./project.js"
 import { AbsolutePath } from "./schema.js"
 import type { SessionErrors } from "./session/error.js"
 import type { Tool } from "./tool.js"
+import { ToolOutput } from "./tool-output.js"
 
 export const Kind = Schema.Literals(["file", "directory"])
 export type Kind = typeof Kind.Type
@@ -124,7 +125,11 @@ export interface Interface {
   readonly authorizeExternal: (
     targets: readonly Target[],
     context: Invocation,
-    metadata?: Permission.AssertInput["metadata"],
+    options?: {
+      readonly metadata?: Permission.AssertInput["metadata"]
+      /** Another question about the same target follows, so only a rule that denies it counts here. */
+      readonly later?: boolean
+    },
   ) => Effect.Effect<void, Environment.Failed | Permission.Error | SessionErrors.NotFoundError>
   /**
    * Approve changes to files outside the project and to files that can run commands or change what may run, such as
@@ -136,6 +141,16 @@ export interface Interface {
     context: Invocation,
     options?: { readonly metadata?: Permission.AssertInput["metadata"]; readonly contents?: boolean },
   ) => Effect.Effect<boolean, Permission.Error | SessionErrors.NotFoundError>
+  /** Obtain read approval for a target whose external directory is approved, for its own name and the one it links to. */
+  readonly authorizeContent: (
+    target: Target,
+    context: Invocation,
+  ) => Effect.Effect<void, Permission.Error | SessionErrors.NotFoundError>
+  /** Whether the content of all these files can be shown without a question. */
+  readonly readable: (
+    targets: readonly Target[],
+    context: Invocation,
+  ) => Effect.Effect<boolean, SessionErrors.NotFoundError>
   /** Resolve a read target and obtain external-directory approval before read approval. */
   readonly authorizeRead: (
     file: string,
@@ -155,6 +170,21 @@ interface Placed {
   readonly target?: Environment.Interface
   readonly ready?: boolean
 }
+
+/** Whether a file and what it leads to are the same place: macOS keeps `/tmp`, `/var` and `/etc` below `/private`. */
+const sameFile = (file: string, actual: string) =>
+  actual === file || (process.platform === "darwin" && actual === `/private${file}`)
+
+/**
+ * Files outside the project that Rufa Coder itself writes or installs for the agent, which reads them without a question,
+ * besides its temporary directory and its plans: the skills in the user's settings folder and this project's outputs.
+ * Nothing that holds keys, settings, sessions or logs belongs here.
+ */
+const ownDirectories = (projectID: string) => [
+  path.join(Global.Path.config, "skill"),
+  path.join(Global.Path.config, "skills"),
+  path.join(Global.Path.data, ToolOutput.DIRECTORY, projectID),
+]
 
 const slash = (value: string) => value.replaceAll("\\", "/")
 const formatPath = (value: string, rules: path.PlatformPath) => (rules === path.win32 ? slash(value) : value)
@@ -398,19 +428,64 @@ const layer = Layer.effect(
       } satisfies Target
     })
 
+    /**
+     * The target once for each folder outside the project that reaching it touches: the one it is written in, and the
+     * one it leads to through links. None for Rufa Coder's own files that the agent works with.
+     */
+    const outside = Effect.fnUntraced(function* (target: Target, known: Effect.Success<typeof readRoots>) {
+      if (target.machine || !environment.local) return target.externalDirectory ? [target] : []
+      const actual = yield* real(target)
+      const foreign = (file: string) =>
+        !known.directories.some((root) => FSUtil.contains(root, file)) &&
+        !(known.outputs.includes(path.dirname(file)) && ToolOutput.isFileName(path.basename(file)))
+      const written = foreign(target.absolute)
+      const found: Target[] = written && target.externalDirectory ? [target] : []
+      if (written && !target.externalDirectory)
+        found.push({
+          ...target,
+          externalDirectory: yield* externalBoundary({
+            absolute: target.absolute,
+            targetEnvironment: environment,
+            ready: true,
+          }),
+        })
+      if (actual !== undefined && !sameFile(target.absolute, actual) && foreign(actual))
+        found.push({
+          ...target,
+          externalDirectory: yield* externalBoundary({
+            absolute: AbsolutePath.make(actual),
+            targetEnvironment: environment,
+            ready: true,
+          }),
+        })
+      return found
+    })
+
     const authorizeExternal = Effect.fn("FileAccess.authorizeExternal")(function* (
-      targets: readonly Target[],
+      asked: readonly Target[],
       context: Invocation,
-      metadata?: Permission.AssertInput["metadata"],
+      options?: { readonly metadata?: Permission.AssertInput["metadata"]; readonly later?: boolean },
     ) {
+      const known = yield* readRoots
+      const targets = (yield* Effect.forEach(asked, (target) => outside(target, known))).flat()
       const request = externalDirectoryRequest(targets)
       if (!request) return
+      // Also the file that a link leads to: the link's own name says nothing about it.
+      const paths = yield* Effect.forEach(targets, (target) =>
+        target.machine || !environment.local
+          ? Effect.succeed([target.absolute])
+          : Effect.map(real(target), (actual) =>
+              actual === undefined || sameFile(target.absolute, actual) ? [target.absolute] : [target.absolute, actual],
+            ),
+      )
+      const metadata = { paths: [...new Set(paths.flat())], ...options?.metadata }
       const toInput = (item: NonNullable<ReturnType<typeof externalDirectoryRequest>>) => ({
         ...item,
-        ...(metadata === undefined ? {} : { metadata }),
+        metadata,
         ...Permission.invocation(context),
       })
       const coldInput = toInput(request)
+      if (options?.later && !(yield* permission.allows(coldInput))) return yield* permission.assertNotDenied(coldInput)
       const narrowed = targets.filter(
         (target) =>
           target.externalDirectory !== undefined &&
@@ -462,17 +537,62 @@ const layer = Layer.effect(
       return yield* follow(target.absolute)
     })
 
+    const both = (items: readonly string[]) =>
+      Effect.map(
+        Effect.forEach(items, (item) => real({ absolute: AbsolutePath.make(item), environment })),
+        (found) => [...new Set([...items, ...found.filter((item) => item !== undefined)])],
+      )
+
     // The directory the agent changed to is left out: it chose that itself, so it does not make a file the project's.
     const roots = Effect.gen(function* () {
       const own = [location.project.directory, location.directory]
       const plans = environment.local ? path.join(Global.Path.home, Brand.configDirectory, "plan") : undefined
       const free = environment.local ? [Global.Path.tmp, ...(plans ? [plans] : [])] : []
-      const both = (items: readonly string[]) =>
-        Effect.map(
-          Effect.forEach(items, (item) => real({ absolute: AbsolutePath.make(item), environment })),
-          (found) => [...new Set([...items, ...found.filter((item) => item !== undefined)])],
-        )
       return { project: yield* both(own), free: yield* both(free), rules: environment.path } satisfies FileProtect.Roots
+    })
+    const readRoots = Effect.gen(function* () {
+      if (!environment.local) return { directories: [], outputs: [] }
+      const known = yield* roots
+      return {
+        directories: [
+          ...known.project.filter((root) => root !== path.parse(root).root),
+          ...known.free,
+          ...(yield* both(ownDirectories(location.project.id))),
+        ],
+        // Shared by all projects, so only a file whose name the agent was given counts, not the list of them.
+        outputs: yield* both([path.join(Global.Path.data, ToolOutput.DIRECTORY)]),
+      }
+    })
+
+    /** The names whose read rules count for a file: as written, and that of the file it leads to through links. */
+    const contentNames = Effect.fnUntraced(function* (target: Target) {
+      if (target.machine || !environment.local) return [target.resource]
+      const actual = yield* real(target)
+      if (actual === undefined) return [target.resource]
+      const rules = environment.path
+      for (const root of (yield* roots).project) {
+        if (!FSUtil.contains(root, target.absolute, rules)) continue
+        const base = yield* real({ absolute: AbsolutePath.make(root), environment })
+        if (base === undefined) continue
+        const linked = rules.relative(base, actual)
+        if (linked === rules.relative(root, target.absolute)) return [target.resource]
+        if (FSUtil.contains(base, actual, rules)) return [target.resource, formatPath(linked, rules)]
+      }
+      return sameFile(target.absolute, actual) ? [target.resource] : [target.resource, formatPath(actual, rules)]
+    })
+    const contentRequest = Effect.fnUntraced(function* (targets: readonly Target[], context: Invocation) {
+      return {
+        action: "read",
+        resources: [...new Set((yield* Effect.forEach(targets, contentNames)).flat())],
+        save: [...new Set(targets.map(always))],
+        ...Permission.invocation(context),
+      }
+    })
+    const readable = Effect.fn("FileAccess.readable")(function* (targets: readonly Target[], context: Invocation) {
+      return yield* permission.allows(yield* contentRequest(targets, context), { aliases: aliases(targets) })
+    })
+    const authorizeContent = Effect.fn("FileAccess.authorizeContent")(function* (target: Target, context: Invocation) {
+      yield* permission.assert(yield* contentRequest([target], context), { aliases: aliases([target]) })
     })
 
     const authorizeProtected = Effect.fn("FileAccess.authorizeProtected")(function* (
@@ -553,28 +673,37 @@ const layer = Layer.effect(
         options === undefined || options.siblingOf.environment.id === environment.id
           ? undefined
           : parent(options.siblingOf)
-      const target = yield* resolve({ path: file, base, kind: options ? "file" : undefined })
+      const target: Target = yield* resolve({ path: file, base, kind: options ? "file" : undefined })
       const sibling =
         options !== undefined &&
         target.environment.id === options.siblingOf.environment.id &&
         target.environment.path.dirname(target.absolute) ===
           options.siblingOf.environment.path.dirname(options.siblingOf.absolute)
 
-      // Filename recovery shares the directory approval, but checks the recovered file's own read rules.
-      if (!sibling) yield* authorizeExternal([target], context)
-      yield* permission.assert(
-        {
-          action: "read",
-          resources: [target.resource],
-          save: [always(target)],
-          ...Permission.invocation(context),
-        },
-        { aliases: aliases([target]) },
-      )
-      return target
+      const local = target.machine === undefined && environment.local
+      let leads: string | undefined = local ? yield* real(target) : undefined
+      while (true) {
+        // Filename recovery shares the directory approval, but checks the recovered file's own read rules, and where it
+        // leads to when it is a link.
+        const shared = sibling && (!local || (leads !== undefined && sameFile(target.absolute, leads)))
+        if (!shared) yield* authorizeExternal([target], context)
+        yield* authorizeContent(target, context)
+        // Asked again when the file became a link while a question was open.
+        const now: string | undefined = local ? yield* real(target) : undefined
+        if (now === leads) return target
+        leads = now
+      }
     })
 
-    return Service.of({ locate, resolve, authorizeExternal, authorizeProtected, authorizeRead })
+    return Service.of({
+      locate,
+      resolve,
+      authorizeExternal,
+      authorizeProtected,
+      authorizeContent,
+      readable,
+      authorizeRead,
+    })
   }),
 )
 
