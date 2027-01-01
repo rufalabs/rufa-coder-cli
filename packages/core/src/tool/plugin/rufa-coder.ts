@@ -219,7 +219,11 @@ export const Plugin = {
                   },
                   { aliases: FileAccess.aliases([target]) },
                 )
-                const output = yield* ctx.worktree.create({ projectID: ctx.location.project.id, name: input.name })
+                const output = yield* ctx.worktree.create({
+                  projectID: ctx.location.project.id,
+                  from: ctx.location.project.canonical,
+                  name: input.name,
+                })
                 return {
                   output,
                   content: [`Created worktree in ${output.directory}.`, ...(output.notices ?? [])].join("\n"),

@@ -159,7 +159,8 @@ export interface ActivateOptions {
 
 export interface Interface {
   readonly list: (input?: ListInput) => Effect.Effect<ReadonlyArray<Info>>
-  readonly update: (input: UpdateInput) => Effect.Effect<Info, NotFoundError>
+  /** `directory` is the folder that the user is in, which a start command is saved for when `canonical` names none. */
+  readonly update: (input: UpdateInput, directory?: AbsolutePath) => Effect.Effect<Info, NotFoundError>
   /** Records Project activity for recency ordering, at most once per minute per Project. */
   readonly activate: (projectID: ID, options?: ActivateOptions) => Effect.Effect<void>
   /** Resolves the owning Project, persisting it unless `persist` is false. */
@@ -170,7 +171,7 @@ export interface Interface {
 
 export class Service extends Context.Service<Service, Interface>()("@rufa-coder/Project") {}
 
-function fromRow(row: typeof ProjectTable.$inferSelect): Info {
+function fromRow(row: typeof ProjectTable.$inferSelect, directory: string = row.worktree): Info {
   const icon =
     row.icon_url || row.icon_url_override || row.icon_color
       ? {
@@ -179,7 +180,7 @@ function fromRow(row: typeof ProjectTable.$inferSelect): Info {
           color: row.icon_color ?? undefined,
         }
       : undefined
-  const start = StartCommand.shown(row.commands, row.worktree)
+  const start = StartCommand.shown(row.commands, directory)
   return {
     id: row.id,
     canonical: row.worktree,
@@ -493,10 +494,10 @@ const layer = Layer.effect(
         .orderBy(desc(ProjectTable.time_active), asc(ProjectTable.id))
         .all()
         .pipe(Effect.orDie)
-      return rows.map(fromRow)
+      return rows.map((row) => fromRow(row))
     })
 
-    const update = Effect.fn("Project.update")(function* (input: UpdateInput) {
+    const update = Effect.fn("Project.update")(function* (input: UpdateInput, directory?: AbsolutePath) {
       const start = input.commands?.start
       const before =
         start === undefined
@@ -507,6 +508,20 @@ const layer = Layer.effect(
               .where(and(visibleProject, eq(ProjectTable.id, input.projectID)))
               .get()
               .pipe(Effect.orDie)
+      // Folders with the same address share this project, so the one opened first is not the one that is meant.
+      const meant =
+        input.canonical ??
+        directory ??
+        (before &&
+          StartCommand.only([
+            before.worktree,
+            ...(yield* db
+              .select({ directory: WorktreeTable.directory })
+              .from(WorktreeTable)
+              .where(eq(WorktreeTable.project_id, input.projectID))
+              .all()
+              .pipe(Effect.orDie)).map((item) => item.directory),
+          ]))
       const row = yield* db
         .update(ProjectTable)
         .set({
@@ -514,10 +529,7 @@ const layer = Layer.effect(
           name: input.name === undefined ? undefined : input.name || null,
           icon_url_override: input.icon?.override === undefined ? undefined : input.icon.override || null,
           icon_color: input.icon?.color === undefined ? undefined : input.icon.color || null,
-          commands:
-            start === undefined || !before
-              ? undefined
-              : StartCommand.save(before.commands, input.canonical ?? before.worktree, start),
+          commands: start === undefined || !before ? undefined : StartCommand.save(before.commands, meant, start),
           time_updated: Date.now(),
         })
         .where(and(visibleProject, eq(ProjectTable.id, input.projectID)))
@@ -525,9 +537,8 @@ const layer = Layer.effect(
         .get()
         .pipe(Effect.orDie)
       if (!row) return yield* new NotFoundError({ projectID: input.projectID })
-      const project = fromRow(row)
-      yield* bus.publish(ProjectSchema.Event.Updated, project)
-      return project
+      yield* bus.publish(ProjectSchema.Event.Updated, fromRow(row))
+      return fromRow(row, meant)
     })
 
     const activated = new Map<ID, number>()

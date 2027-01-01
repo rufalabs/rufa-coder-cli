@@ -1,15 +1,25 @@
 export * as ConfigMarkdown from "./markdown.js"
 
 import matter from "gray-matter"
+
+// The library also takes a language behind the first `---`, and runs the header as code for some of them.
+const refuse = () => {
+  throw new Error("Only YAML and JSON are read here")
+}
+const options = { engines: { javascript: refuse, js: refuse, coffee: refuse, coffeescript: refuse, cson: refuse } }
+const LANGUAGE = /^\uFEFF?---[ \t]*([^\s-][^\r\n]*)/
+
 export function parse(content: string) {
   // Passing options bypasses gray-matter's module-global content cache, which
   // it populates before parsing: a failed YAML parse poisons the entry and
   // every later parse of the same content replays it without throwing, so the
   // sanitize fallback below never runs. Upstream: jonschlinkert/gray-matter#166.
+  const language = content.match(LANGUAGE)?.[1]?.trim().toLowerCase()
+  if (language !== undefined && !["yaml", "yml", "json"].includes(language)) return refuse()
   try {
-    return matter(content, {})
+    return matter(content, options)
   } catch {
-    return matter(sanitize(content), {})
+    return matter(sanitize(content), options)
   }
 }
 

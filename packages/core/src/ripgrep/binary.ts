@@ -11,7 +11,6 @@ import { httpClient } from "@rufa-coder/util/effect/app-node-platform"
 import { FSUtil } from "@rufa-coder/util/fs-util"
 import { Global } from "@rufa-coder/util/global"
 import { install, privateDirectory, sha256, write } from "../util/private-executable.js"
-import { which } from "../util/which.js"
 import bundled from "./bundled.js"
 import { extraction, PLATFORM, VERSION } from "./release.js"
 
@@ -98,12 +97,13 @@ export namespace RipgrepBinary {
       // archive is checked against the pinned hash; the extracted copy isn't checked again on reuse.
       const target = path.join(root, VERSION, executable)
       const existing = Effect.gen(function* () {
-        const system = yield* Effect.sync(() => which(executable))
+        // The one that comes with Rufa Coder is used first, so that no PATH has a say in it.
+        if (bundled) return
+        const system = yield* Effect.sync(() => TrustedExecutable.find(executable, [process.cwd()]))
         if (system && (yield* fs.isFile(system).pipe(Effect.orDie))) return system
         // The Node build ships rg as an executable asset its prelude unpacks, like rufa-coder-pty.
         const shipped = process.env.RUFA_CODER_RIPGREP_PATH
         if (shipped && (yield* fs.isFile(shipped).pipe(Effect.orDie))) return shipped
-        if (bundled) return
         if (yield* fs.isFile(target).pipe(Effect.orDie)) return target
       })
       // Like rufa-coder-pty: `<root>/<version>-<sha16>/rg`, checked against the embedded hash, reinstalled if it differs.
@@ -121,10 +121,8 @@ export namespace RipgrepBinary {
           catch: toError,
         })
 
-      const filepath = yield* Effect.cached(
+      const own = yield* Effect.cached(
         Effect.gen(function* () {
-          const found = yield* existing
-          if (found) return found
           if (bundled) return yield* installBundled(bundled)
 
           // ripgrep's glibc build can't run on musl, so musl arm64 machines, found by their loader, take the musl one.
@@ -155,6 +153,11 @@ export namespace RipgrepBinary {
           return target
         }),
       )
+
+      // Looked up each time: another project can have been opened since, and no program of it may be used.
+      const filepath = Effect.gen(function* () {
+        return (yield* existing) ?? (yield* own)
+      })
 
       return Service.of({
         filepath,

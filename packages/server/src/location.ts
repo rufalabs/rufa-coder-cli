@@ -1,6 +1,7 @@
 import { FileSystem } from "@rufa-coder/core/filesystem"
 import { Location } from "@rufa-coder/core/location"
 import { LocationServiceMap } from "@rufa-coder/core/location-service-map"
+import { Project } from "@rufa-coder/core/project"
 import { AbsolutePath } from "@rufa-coder/core/schema"
 import { Session } from "@rufa-coder/core/session"
 import { LocationNotFoundError, InvalidRequestError } from "@rufa-coder/protocol/errors"
@@ -69,6 +70,19 @@ export function requestRef(request: HttpServerRequest.HttpServerRequest, fallbac
     directory: AbsolutePath.make(directory),
   })
 }
+
+/** The folder that the client is in, when the request names one and it belongs to this project. */
+export const requestProject = Effect.fnUntraced(function* (
+  request: HttpServerRequest.HttpServerRequest,
+  projectID: Project.ID,
+) {
+  const named =
+    new URL(request.url, "http://localhost").searchParams.has("location[directory]") ||
+    request.headers["x-rufa-coder-directory"] !== undefined
+  if (!named) return undefined
+  const resolved = yield* Project.Service.use((project) => project.resolve(requestRef(request).directory))
+  return resolved.id === projectID ? resolved : undefined
+})
 
 function decode(input: string) {
   try {

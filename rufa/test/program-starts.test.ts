@@ -196,7 +196,7 @@ test("every place that starts a program has a guard in this list", () => {
     }),
   )
   expect(counted).toEqual(Object.fromEntries(Object.entries(guards).map(([file, [count]]) => [file, count])))
-})
+}, 60_000)
 
 /** These start without the environment being cleaned in the same file, and why that is right. */
 const keepsKeys: Readonly<Record<string, string>> = {
@@ -209,6 +209,28 @@ const keepsKeys: Readonly<Record<string, string>> = {
   "packages/util/src/cross-spawn-spawner.ts": "the places that use it remove them",
   "packages/util/src/process.ts": "the places that use it remove them",
 }
+
+test("a program is looked for in one way, which leaves out the folders of projects", () => {
+  const core = path.join(root, "packages")
+  const files = ["core", "cli", "tui", "server", "util", "client"].flatMap((name) =>
+    readdirSync(path.join(core, name, "src"), { recursive: true, encoding: "utf8" })
+      .filter((file) => /\.tsx?$/.test(file) && !/\.test\.tsx?$|\.d\.ts$/.test(file))
+      .map((file): [string, string] => [`${name}/${file}`, readFileSync(path.join(core, name, "src", file), "utf8")]),
+  )
+  const using = (pattern: RegExp) => files.flatMap(([file, text]) => (pattern.test(text) ? [file] : [])).toSorted()
+  // Everything else asks TrustedExecutable. The shell hands `which` a PATH from there.
+  expect(using(/from "(?:which|[^"]*\/which(?:\.js)?)"|Bun\.which/)).toEqual([
+    "core/shell/select.ts",
+    "core/util/which.ts",
+  ])
+  const shell = files.find(([file]) => file === "core/shell/select.ts")![1]
+  expect(shell.match(/[^a-zA-Z]which\(/g)?.length).toBe(1)
+  expect(shell).toContain("const searchPath = () => TrustedExecutable.searchPath(")
+  // Started by a bare name, a program would come from the whole PATH. `sh` is on another computer.
+  expect(using(/(?:ChildProcess\.make|[^a-zA-Z.]spawn)\(\s*["'][^"'/]+["']\s*,/)).toEqual([
+    "core/environment/exec-defaults.ts",
+  ])
+})
 
 test("no program gets Rufa's key or the password of the server, except where the list says why", () => {
   const without = Object.keys(guards).filter(

@@ -7,6 +7,7 @@ import { Effect } from "effect"
 import { ModelsDev } from "@rufa-coder/core/models-dev"
 import { Provider } from "@rufa-coder/core/provider"
 import { ProviderPackages } from "@rufa-coder/core/provider-packages"
+import { Npm } from "@rufa-coder/util/npm"
 import { check } from "../script/provider-packages.js"
 
 describe("Provider", () => {
@@ -63,6 +64,21 @@ describe("Provider", () => {
       const loaded = await Effect.runPromise(Provider.loadPackage(specifier))
       expect(loaded.model).toBeFunction()
     }
+  })
+
+  // In the packed program a bare name would be looked up from the folder it runs in, so a project could supply the code.
+  test("a provider package comes only from its own installation", async () => {
+    const asked: string[] = []
+    const npm = {
+      add: (name: string) => {
+        asked.push(name)
+        return Effect.fail(new Npm.InstallFailedError({ add: [name], dir: "/nowhere" }))
+      },
+    } as unknown as Npm.Interface
+    // Both can be found from this file without an installation.
+    for (const name of ["effect", "@rufa-coder/ai/effect"])
+      expect((await Effect.runPromiseExit(Provider.loadPackage(name, npm)))._tag).toBe("Failure")
+    expect(asked).toEqual(["effect"])
   })
 
   test("retries a provider package whose earlier load failed", async () => {

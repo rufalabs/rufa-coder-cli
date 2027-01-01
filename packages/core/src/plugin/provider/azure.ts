@@ -14,7 +14,6 @@ import { IntegrationConnection } from "../../integration/connection.js"
 import { Model } from "../../model.js"
 import { Provider } from "../../provider.js"
 import { SharedCache } from "../../shared-cache.js"
-import { which } from "../../util/which.js"
 import type { PluginInternal } from "../internal.js"
 import { configuredSettings, foldProvider } from "./configured.js"
 import { activeCredential } from "./credential-settings.js"
@@ -129,7 +128,7 @@ export function make(
           ),
         )
 
-      const available = Boolean(which("az"))
+      const available = TrustedExecutable.find("az", [process.cwd()]) !== undefined
       const configuredResource = Boolean(resolveResourceName(configured) || typeof configured?.baseURL === "string")
 
       yield* ctx.integration.transform((editor) => {

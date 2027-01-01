@@ -40,6 +40,7 @@ export function usePromptMove(input: { projectID: () => string | undefined; sess
       if (!project) throw new Error("Unable to determine current project")
       const result = await client.api.worktree.create({
         projectID: project.id,
+        from: project.canonical,
         name,
       })
       const directory = result.directory

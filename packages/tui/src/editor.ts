@@ -1,4 +1,5 @@
 import { Rufa } from "@rufa-coder/util/rufa"
+import { TrustedExecutable } from "@rufa-coder/util/trusted-executable"
 import type { CliRenderer } from "@opentui/core"
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
 import { readFile, rm, writeFile } from "node:fs/promises"
@@ -25,7 +26,12 @@ export async function openEditor(input: { value: string; renderer: CliRenderer; 
         cwd: input.cwd && existsSync(input.cwd) ? input.cwd : process.cwd(),
         stdio: [input.stdin ?? "inherit", "inherit", "inherit"],
         shell: process.platform === "win32",
-        env: { ...process.env, ...Rufa.withoutSecrets },
+        // By its name the editor is looked for outside the project.
+        env: {
+          ...process.env,
+          ...Rufa.withoutSecrets,
+          PATH: TrustedExecutable.searchPath([input.cwd ?? process.cwd()]),
+        },
       })
       child.on("error", reject)
       child.on("exit", (code, signal) => {

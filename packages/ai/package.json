@@ -1,7 +1,7 @@
 {
   "$schema": "https://json.schemastore.org/package.json",
   "name": "@rufa-coder/ai",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Type-safe, multi-provider AI SDK for TypeScript with Promise and Effect APIs for text, streaming, tools, agent loops, embeddings, and media.",
   "private": true,
   "type": "module",

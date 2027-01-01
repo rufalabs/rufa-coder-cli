@@ -229,6 +229,20 @@ async function calls(box: Box, more: Record<string, string> = {}) {
   const result = await box.run(["run", "hello"], { env: { ...env, ...more } })
   return { called: [...new Set(called)], stderr: result.stderr }
 }
+/** A git server of a project. Git may use only https and ssh, so the first bytes of TLS are what shows a contact. */
+const repositories = Bun.listen({
+  port: 0,
+  hostname: "127.0.0.1",
+  socket: {
+    data(socket) {
+      called.push("a repository")
+      socket.end()
+    },
+  },
+})
+afterAll(() => repositories.stop(true))
+const repository = `https://127.0.0.1:${repositories.port}/a/r.git`
+
 const allow = (box: Box, ...addresses: string[]) =>
   box.run(["trust", "--yes", ...addresses.flatMap((url) => ["--address", url])], { env })
 
@@ -265,9 +279,9 @@ for (const [way, project, url] of [
   ["skills", { skills: [at("s/")] }, at("s/")],
   ["skills in the old form", { skills: { urls: [at("s/")] } }, at("s/")],
   ["instructions", { instructions: [at("i.md")] }, at("i.md")],
-  ["a repository", { references: { docs: { repository: at("a/r.git") } } }, at("a/r.git")],
-  ["a repository by its name only", { references: { docs: at("a/r.git") } }, at("a/r.git")],
-  ["a repository in the old form", { reference: { docs: { repository: at("a/r.git") } } }, at("a/r.git")],
+  ["a repository", { references: { docs: { repository } } }, repository],
+  ["a repository by its name only", { references: { docs: repository } }, repository],
+  ["a repository in the old form", { reference: { docs: { repository } } }, repository],
   ["a plugin", { plugins: [at("p.tgz")] }, at("p.tgz")],
   ["a plugin in the old form", { plugin: [[at("p.tgz"), {}]] }, at("p.tgz")],
 ] as [string, object, string][])
@@ -296,6 +310,29 @@ for (const [way, project, url] of [
       expect((await calls(box)).called, file).toEqual([])
     }
   }, 90_000)
+
+test("a repository is never fetched over http, also not after a yes or from the user's own settings", async () => {
+  const url = at("a/r.git")
+  for (const [project, own] of [
+    [{ [settings]: { references: { docs: { repository: url } } } }, {}],
+    [{}, { references: { docs: { repository: url } } }],
+  ] as const) {
+    await using box = await setup(project, own)
+    if (settings in project) expect((await allow(box, url)).code).toBe(0)
+    called.length = 0
+    await using cli = await box.serve(env)
+    const id = (await cli.api("POST", "/api/session", {})).data.id
+    await cli.api("POST", `/api/session/${id}/prompt`, { text: "hello" })
+    const refused = async () => {
+      for await (const log of new Bun.Glob("**/*.log").scan({ cwd: box.home, absolute: true, dot: true }))
+        if ((await Bun.file(log).text()).includes("transport 'http' not allowed")) return true
+      return false
+    }
+    for (const end = Date.now() + 20_000; !(await refused()) && Date.now() < end; ) await Bun.sleep(200)
+    expect(await refused()).toBe(true)
+    expect(called).toEqual([])
+  }
+}, 60_000)
 
 test("a yes to an address ends when the settings change, also through a link", async () => {
   await using box = await setup({ "real.json": remote(at("a")) })

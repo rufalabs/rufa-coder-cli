@@ -66,6 +66,8 @@ async function install(
     platform?: { kernel: string; machine: string }
     home?: string
     args?: string[]
+    /** A folder with the only programs that it finds. */
+    only?: string
   } = {},
 ) {
   const home = options.home ?? (await mkdtemp(path.join(temporary, "home-")))
@@ -78,9 +80,9 @@ async function install(
     await writeFile(path.join(tools, "ldd"), "#!/bin/sh\necho glibc\n")
     await Promise.all(["uname", "sysctl", "ldd"].map((name) => chmod(path.join(tools, name), 0o755)))
   }
-  const child = Bun.spawn([options.shell ?? "sh", ...(options.args ? ["-s", "--", ...options.args] : [])], {
+  const child = Bun.spawn([options.shell ?? "/bin/sh", ...(options.args ? ["-s", "--", ...options.args] : [])], {
     env: {
-      PATH: [tools, "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(":"),
+      PATH: options.only ?? [tools, "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(":"),
       HOME: home,
       TMPDIR: temporary,
       RUFA_CODER_DOWNLOADS: base,
@@ -484,6 +486,81 @@ test("an archive without a checksum, or a missing version, is refused", async ()
     expect((await install(server.url, { env: { RUFA_CODER_VERSION: version } })).stderr).toMatch(
       /is not a version|did not name a version/,
     )
+})
+
+for (const tool of ["curl", "wget"].filter((name) => Bun.which(name)))
+  test(`${tool}: says what the server answered, and never blames the version or the connection for it`, async () => {
+    const files = await release("1.2.3", await fakeBuild("1.2.3"))
+    const archive = Object.keys(files).filter((name) => name.endsWith(".tar.gz"))
+    const only = await mkdtemp(path.join(temporary, "only-"))
+    for (const name of [
+      "sh",
+      "uname",
+      "mktemp",
+      "rm",
+      "cat",
+      "tr",
+      "awk",
+      "sed",
+      "grep",
+      "cut",
+      "wc",
+      "date",
+      "sleep",
+      "tar",
+      "gzip",
+      "shasum",
+      "sha256sum",
+      "basename",
+      "dirname",
+      "mkdir",
+      "head",
+      "sysctl",
+      "ldd",
+      tool,
+    ]) {
+      const found = Bun.which(name)
+      if (found) await symlink(found, path.join(only, name))
+    }
+    const say = async (names: string[], status: number) => {
+      await using server = Bun.serve({
+        port: 0,
+        hostname: "127.0.0.1",
+        fetch(request) {
+          const name = new URL(request.url).pathname.slice(1)
+          if (names.includes(name)) return new Response("no", { status, headers: { "retry-after": "60" } })
+          return files[name] === undefined ? new Response("no", { status: 404 }) : new Response(files[name])
+        },
+      })
+      const result = await install(`http://127.0.0.1:${server.port}`, { only })
+      expect(result.code).toBe(1)
+      expect(existsSync(result.bin)).toBe(false)
+      return result.stderr.replace("Rufa Coder was not installed: ", "").trim()
+    }
+    for (const names of [["latest"], ["v1.2.3/SHA256SUMS"], archive]) {
+      expect(await say(names, 429)).toBe(
+        "too many downloads from your network at the same time. Please try again in a few minutes.",
+      )
+      expect(await say(names, 503)).toBe(
+        "it cannot be downloaded at the moment. Your internet connection is fine. Please try again later. News: https://rufalabs.ai/code",
+      )
+    }
+    expect(await say(["v1.2.3/SHA256SUMS"], 404)).toBe(
+      "new installations are paused at the moment. News: https://rufalabs.ai/code",
+    )
+  })
+
+test("names the computers that have no version yet", async () => {
+  const files = await release("1.2.3", await fakeBuild("1.2.3"))
+  await using server = serve({ ...files, "v1.2.3/SHA256SUMS": `${"0".repeat(64)}  other.tar.gz\n` })
+  for (const [kernel, machine, text] of [
+    ["Darwin", "x86_64", "there is no version for Intel Macs yet."],
+    ["Linux", "aarch64", "there is no version for Linux on ARM yet."],
+  ] as const) {
+    const result = await install(server.url, { platform: { kernel, machine } })
+    expect(result.code).toBe(1)
+    expect(result.stderr).toContain(text)
+  }
 })
 
 test("a program that cannot run here does not replace a working one", async () => {

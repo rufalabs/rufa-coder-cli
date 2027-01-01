@@ -1,6 +1,7 @@
 export * as ShellSelect from "./select.js"
 
 import path from "path"
+import { TrustedExecutable } from "@rufa-coder/util/trusted-executable"
 import { readFile } from "fs/promises"
 import { statSync } from "fs"
 import { Context, Effect, Layer, Schema } from "effect"
@@ -62,8 +63,12 @@ function stat(file: string) {
   return statSync(file, { throwIfNoEntry: false }) ?? undefined
 }
 
+/** Never a shell that lies in a project, such as `node_modules/.bin/bash`. */
+const searchPath = () => TrustedExecutable.searchPath([process.cwd()])
+
 function findExecutable(name: string, bin?: string) {
-  return which(name, undefined, bin)
+  const search = searchPath()
+  return which(name, { ...process.env, PATH: search || path.join(path.parse(process.cwd()).root, "nowhere") }, bin)
 }
 
 function full(file: string, options?: Options, bin?: string) {
@@ -184,6 +189,8 @@ export function environment(bin?: string, filter?: { compatible?: boolean }) {
 }
 
 type Cached = {
+  /** A project that was opened since can be where the shell was found. */
+  readonly search: string
   readonly bin?: string
   readonly shell?: string
   readonly comspec?: string
@@ -206,11 +213,19 @@ export function resolve(input: ResolveInput, configShell?: string, options?: Opt
   const comspec = process.platform === "win32" ? process.env.COMSPEC : undefined
   if (options?.gitbash) return select(shell, options, filter, bin)
   const cached = input.priority === "compat" ? defaultCompatible : defaultConfigured
-  if (cached && cached.bin === bin && cached.shell === shell && cached.comspec === comspec && exists(cached.value, bin))
+  const search = searchPath()
+  if (
+    cached &&
+    cached.search === search &&
+    cached.bin === bin &&
+    cached.shell === shell &&
+    cached.comspec === comspec &&
+    exists(cached.value, bin)
+  )
     return cached.value
   const value = environment(bin, filter)
-  if (input.priority === "compat") defaultCompatible = { bin, shell, comspec, value }
-  if (input.priority === "config") defaultConfigured = { bin, shell, comspec, value }
+  if (input.priority === "compat") defaultCompatible = { search, bin, shell, comspec, value }
+  if (input.priority === "config") defaultConfigured = { search, bin, shell, comspec, value }
   return value
 }
 
