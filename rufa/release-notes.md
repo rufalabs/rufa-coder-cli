@@ -16,7 +16,7 @@ Then run `rufa login`. You need a Rufa Coder package or the free trial.
 can go on with version 1.0.0. Let running tasks finish first.**
 
 **In 1.0.0, a downloaded project could start programs on your computer as soon as you opened it, through its own settings.
-1.0.1 closes the ways we knew when we built it, but not every way: see "Known limit: projects from others". Please update now.**
+1.0.1 closes most of these ways, but not all: see "Known limit: projects from others". Please update now.**
 
 If you have opened projects from people you don't trust with 1.0.0, update first. Then run `rufa logout` and `rufa login` on
 that computer: your old key stops working. If `rufa logout` says that Rufa did not confirm this, or if you made a key
@@ -66,7 +66,9 @@ meantime, it leaves your version alone and asks again.
   do not run in this version. A formatter that runs code of the project, such as Prettier, needs its name in your own
   settings as well.
 - **Known limit: projects from others.** A project that someone prepared for this can in some cases still run its own code
-  on your computer without a question. Open only projects from people you trust. Version 1.0.2 will fix this.
+  on your computer without a question. Such code can read your Rufa key and other keys and files on that computer. Open only
+  projects from people you trust. If you opened a project from someone you don't trust, run `rufa logout` and `rufa login`
+  afterwards, and change other keys kept on that computer. Version 1.0.2 will fix this.
 - **The start command that you saved for new working copies** from 1.0.0 does not run any more. Save it once more. Known limit:
   with several folders of the same git address, it can be saved for the folder that was opened first.
 - **Your Rufa key** is no longer given to the programs that Rufa Coder starts.
@@ -74,7 +76,7 @@ meantime, it leaves your version alone and asks again.
   MCP server, a skill or a plugin that it names needs your yes. A project can no longer put variables or files of
   your computer into these addresses or into the text for the model. If a project you use stops working because of
   this, put the setting in your own settings file. The address of a skill must start with `https://`.
-  Use only skill addresses that stay on https.
+- **Known limit: skills.** A skill address can move from https to http. Use skill addresses only from sites you trust.
 - **The installer shows how far it is** and goes on where a broken connection stopped.
 - **Two sessions, one file.** A second session no longer waits without a word. It asks its own question and tells you
   that another session waits for your answer about the same file.
