@@ -42,15 +42,11 @@ export const loadPackage = Effect.fn("Provider.loadPackage")(function* (input: s
   const specifier = AISDKNative.packageName(input)
   const builtin = ProviderPackages.load(specifier)
   if (builtin) return yield* importPackage(specifier, specifier, builtin)
-  const resolved = yield* Effect.sync(() => {
-    if (specifier.startsWith("file://") || specifier.startsWith("@rufa-coder/ai/")) return specifier
-    try {
-      return import.meta.resolve(specifier)
-    } catch {
-      return undefined
-    }
-  })
-  if (resolved) return yield* importPackage(specifier, resolved)
+  if (specifier.startsWith("file://")) return yield* importPackage(specifier, specifier)
+  // Never looked up by its name: the packed program would look in the folder it runs in, and take code of a project.
+  if (specifier.startsWith("@rufa-coder/ai/")) {
+    return yield* new LoadError({ package: specifier, cause: new Error(`${specifier} is not part of this version`) })
+  }
   if (!npm) {
     return yield* new LoadError({
       package: specifier,

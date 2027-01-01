@@ -36,24 +36,39 @@ const identity = (folder: string) =>
     return [folder, info.ino, info.birthtimeNs].join(":")
   })
 
-/** The folder that a command is saved for, when it is the top of a repository or no repository at all. */
+/**
+ * The folder that a command is saved for, when it is the top of a repository or no repository at all. For a working copy that
+ * the repository made itself it is the main one.
+ */
 function place(directory: string) {
   const folder = real(directory)
   if (folder === undefined) return undefined
   const found = SafeGit.find(folder)
   const repository = identity(found ? found.commonDirectory : folder)
   if (repository === undefined) return undefined
-  return { directory: found?.worktree ?? folder, repository, linked: found !== undefined && isLinked(found) }
+  const linked = found !== undefined && isLinked(found)
+  const main =
+    linked && path.basename(found.commonDirectory) === ".git" ? path.dirname(found.commonDirectory) : undefined
+  return { directory: main ?? found?.worktree ?? folder, repository, linked }
 }
 
 /** Whether the repository itself names this folder as one of its working copies. Any folder can say so of itself. */
 const isLinked = (found: SafeGit.Place) => {
-  if (found.gitDirectory === found.commonDirectory) return false
+  // An entry anywhere else was not made by the repository, whatever it says.
+  if (path.dirname(found.gitDirectory) !== path.join(found.commonDirectory, "worktrees")) return false
   const named = attempt(() => fs.readFileSync(path.join(found.gitDirectory, "gitdir"), "utf8").trim())
   return named !== undefined && real(path.dirname(path.resolve(found.gitDirectory, named))) === found.worktree
 }
 
-export function save(stored: Stored | null, directory: string, start: string): Stored | null {
+/** The one folder that is meant when nobody names it, undefined when these are different repositories or none is there. */
+export function only(directories: readonly string[]) {
+  const places = directories.flatMap((directory) => place(directory) ?? [])
+  return new Set(places.map((item) => item.repository)).size === 1 ? places[0]!.directory : undefined
+}
+
+/** `directory` is undefined when it is not clear which folder the user means: then the command is kept but does not run. */
+export function save(stored: Stored | null, directory: string | undefined, start: string): Stored | null {
+  if (directory === undefined) return start ? { ...stored, start } : null
   const here = place(directory)
   const others = (stored?.saved ?? []).filter((item) => item.directory !== here?.directory)
   const saved = start && here ? [...others, { directory: here.directory, repository: here.repository, start }] : others
@@ -64,7 +79,7 @@ export function save(stored: Stored | null, directory: string, start: string): S
 
 /** What is saved for a folder, to show it. */
 export function shown(stored: Stored | null, directory: string) {
-  const folder = real(directory) ?? directory
+  const folder = place(directory)?.directory ?? directory
   return stored?.saved?.find((item) => item.directory === folder)?.start ?? stored?.start
 }
 
@@ -81,7 +96,7 @@ export function of(
   if (stored?.start?.trim())
     return {
       notice:
-        "The start command of this project was not run. It was saved in an older Rufa Coder, which did not keep the folder it is for. Save it again to use it.",
+        "The start command of this project was not run. Rufa Coder does not know which folder it is for: it was saved in an older Rufa Coder, or for several folders with the same git address. Save it again in this folder to use it.",
     }
   if (stored?.saved?.length)
     return {

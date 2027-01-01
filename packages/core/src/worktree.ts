@@ -3,6 +3,7 @@ export * as Worktree from "./worktree.js"
 import { Config } from "./config.js"
 import { StartCommand } from "./project/start-command.js"
 import { Rufa } from "@rufa-coder/util/rufa"
+import { TrustedExecutable } from "@rufa-coder/util/trusted-executable"
 import { Context, Effect, Layer, Schema } from "effect"
 import { and, asc, desc, eq, isNull, sql } from "drizzle-orm"
 import path from "path"
@@ -266,12 +267,15 @@ const layer = Layer.effect(
       if (saved && "start" in saved && waits === undefined) {
         const command = saved.start
         const windows = process.platform === "win32"
+        const projects = [sourceDirectory, result.directory]
+        const bash = TrustedExecutable.find("bash", projects) ?? "/bin/bash"
         yield* processService
           .run(
-            ChildProcess.make(windows ? command : "bash", windows ? [] : ["-lc", command], {
+            ChildProcess.make(windows ? command : bash, windows ? [] : ["-lc", command], {
               cwd: result.directory,
               env: {
                 ...Rufa.withoutSecrets,
+                PATH: TrustedExecutable.searchPath(projects),
                 RUFA_CODER_WORKTREE_BASE: sourceDirectory,
                 RUFA_CODER_WORKTREE_PATH: result.directory,
               },

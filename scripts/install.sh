@@ -20,7 +20,8 @@ downloads=https://rufalabs.ai/coder/download
 marker='# Added by the Rufa Coder installer'
 work=
 staged=
-unavailable='it cannot be downloaded at the moment. Your internet connection is fine. What is going on: https://rufalabs.ai/code'
+unavailable='it cannot be downloaded at the moment. Your internet connection is fine. Please try again later. News: https://rufalabs.ai/code'
+too_many='too many downloads from your network at the same time. Please try again in a few minutes.'
 # Seconds without a single byte before it gives up. Another value is for tests.
 patience=${RUFA_CODER_PATIENCE:-60}
 
@@ -50,11 +51,22 @@ fetch() {
     ${3:+exec} curl -fsSL --proto-redir "$only" --connect-timeout 20 --speed-limit 1 --speed-time "$patience" ${resume:+-C -} -o "$2" "$1"
   else
     # It would try again by itself, without a word. BusyBox does not, and does not know the option.
+    # With -q, GNU Wget does not say which error the server answered with.
+    quiet=-q
     once=
-    if wget --version 2>/dev/null | grep -q '^GNU Wget'; then once=-t1; fi
-    ${3:+exec} wget -q $once -T "$patience" ${resume:+-c} -O "$2" "$1"
+    if wget --version 2>/dev/null | grep -q '^GNU Wget'; then
+      quiet=-nv
+      once=-t1
+    fi
+    LC_ALL=C
+    export LC_ALL
+    ${3:+exec} wget "$quiet" $once -T "$patience" ${resume:+-c} -O "$2" "$1"
   fi
 }
+
+# answered <number>: whether the last download ended with this answer of the server. The words are those of curl, GNU Wget
+# and BusyBox.
+answered() { grep -qE "(error: |ERROR |HTTP/[0-9.]+ )$1" "$work/download-error" 2>/dev/null; }
 
 # download <url> <file>, for small files
 # Not with curl's --retry: the curl of macOS 26 (8.14.1) then exits with 0 after an HTTP error. For the same reason the
@@ -67,7 +79,8 @@ download() {
     [ "$code" -ne 0 ] || [ ! -s "$2" ] || return 0
     rm -f "$2"
     # 22 (curl) and 8 (wget): the server answered with an error, such as 404.
-    if [ "$code" -eq 22 ] || [ "$code" -eq 8 ]; then
+    # BusyBox has no number of its own for it.
+    if [ "$code" -eq 22 ] || [ "$code" -eq 8 ] || answered '[45][0-9][0-9]'; then
       refused=yes
       return 1
     fi
@@ -161,7 +174,7 @@ download_large() {
     [ $((now - since)) -lt "$patience" ] || why="nothing arrived for $patience seconds"
     [ "$tries" -lt 10 ] || why="the connection broke $tries times"
     # 22 (curl) and 8 (wget): the server answered with an error, such as 404.
-    if [ "$bytes" -eq 0 ] && { [ "$code" -eq 22 ] || [ "$code" -eq 8 ]; }; then
+    if [ "$bytes" -eq 0 ] && { [ "$code" -eq 22 ] || [ "$code" -eq 8 ] || answered '[45][0-9][0-9]'; }; then
       refused=yes
       why=refused
     fi
@@ -323,6 +336,7 @@ main() {
     version=${RUFA_CODER_VERSION:-}
     if [ -z "$version" ]; then
       download "$base/latest" "$work/latest" || {
+        ! answered 429 || fail "$too_many"
         [ -z "$refused" ] || fail "$unavailable"
         fail "$base does not answer. Check your internet connection and try again."
       }
@@ -339,14 +353,24 @@ main() {
     archive=rufa-coder-$version-$os-$arch.tar.gz
     download "$base/v$version/SHA256SUMS" "$work/SHA256SUMS" || {
       [ -n "$refused" ] || fail "$base does not answer. Check your internet connection and try again."
+      ! answered 429 || fail "$too_many"
+      answered 404 || fail "$unavailable"
+      [ -n "${RUFA_CODER_VERSION:-}" ] || fail "new installations are paused at the moment. News: https://rufalabs.ai/code"
       fail "version $version was not found at $base."
     }
     expected=$(awk -v file="$archive" '$2 == file || $2 == "*" file { print $1; exit }' "$work/SHA256SUMS")
-    [ -n "$expected" ] || fail "version $version is not available for $os-$arch yet."
+    if [ -z "$expected" ]; then
+      case $os-$arch in
+        darwin-x64) fail "there is no version for Intel Macs yet." ;;
+        linux-arm64) fail "there is no version for Linux on ARM yet." ;;
+        *) fail "version $version is not available for $os-$arch yet." ;;
+      esac
+    fi
     size=$(size_of "$base/v$version/$archive") || size=
     say "Downloading Rufa Coder $version for $os-$arch ($(if [ -n "$size" ]; then echo "$((size / 1000000))"; else echo "about 100"; fi) MB)."
     say "On a slow connection this can take several minutes."
     download_large "$base/v$version/$archive" "$work/$archive" "$size" || {
+      ! answered 429 || fail "$too_many"
       [ -z "$refused" ] || fail "$unavailable"
       fail "the download stopped: $why. Check your internet connection and run the command again."
     }

@@ -265,7 +265,7 @@ const removed = Object.fromEntries(
 const executables = new Map<string, string | undefined>()
 /** The user's git; see TrustedExecutable. */
 export function executable(projects: readonly string[]) {
-  const key = projects.join("\0")
+  const key = TrustedExecutable.searchPath(projects)
   if (!executables.has(key)) {
     const found = TrustedExecutable.find("git", projects)
     // On a Mac the usual one only looks for the real one, which is faster to start directly. Always with its full path.

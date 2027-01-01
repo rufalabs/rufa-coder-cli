@@ -3,6 +3,7 @@ import { Info, Ref, response } from "@rufa-coder/schema/location"
 import { FSUtil } from "@rufa-coder/util/fs-util"
 import { EnvironmentHost } from "./environment/host.js"
 import { Project } from "./project.js"
+import { TrustedExecutable } from "@rufa-coder/util/trusted-executable"
 import { LayerNode } from "@rufa-coder/util/effect/layer-node"
 import { makeLocationNode, tags } from "@rufa-coder/util/effect/app-node"
 
@@ -26,6 +27,7 @@ const layer = (ref: Ref) =>
       const project = yield* Project.Service
       const host = yield* EnvironmentHost.Service
       const local = ref.workspaceID === undefined && host.available
+      if (local) TrustedExecutable.opened(ref.directory)
       // Location.node builds alongside FileSystem.node, so avoid creating or unarchiving
       // a Project row for a local path that FileSystem.node is about to reject.
       const persist = ref.workspaceID !== undefined || (local && (yield* fs.isDir(ref.directory)))

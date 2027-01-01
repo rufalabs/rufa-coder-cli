@@ -1,4 +1,6 @@
-**Rufa Coder 1.0.1**, the coding agent for your terminal by Rufa Labs, made for our model Rufa Dev.
+**Rufa Coder 1.0.2**, the coding agent for your terminal by Rufa Labs, made for our model Rufa Dev.
+
+**Open only projects from people you trust. Do not open folders you downloaded from strangers.**
 
 Install or update, in one of two ways:
 
@@ -13,14 +15,28 @@ git clone https://github.com/rufalabs/rufa-coder-cli.git && cd rufa-coder-cli &&
 Then run `rufa login`. You need a Rufa Coder package or the free trial.
 
 **After the update, close all Rufa Coder windows and restart programs that use Rufa Coder, such as T3 Code. Until then, they
-can go on with version 1.0.0. Let running tasks finish first.**
+can go on with the old version. Let running tasks finish first.**
 
-**In 1.0.0, a downloaded project could start programs on your computer as soon as you opened it, through its own settings.
-1.0.1 closes most of these ways, but not all: see "Known limit: projects from others". Please update now.**
+**In 1.0.0 and 1.0.1, a prepared project could run its own code on your computer as soon as you opened it, without a question.
+1.0.2 closes every way that we know of. Please update now.**
 
-If you have opened projects from people you don't trust with 1.0.0, update first. Then run `rufa logout` and `rufa login` on
-that computer: your old key stops working. If `rufa logout` says that Rufa did not confirm this, or if you made a key
-yourself, revoke the key in the Arena under Settings → Authentication → API keys.
+If you have opened projects from people you don't trust with 1.0.0 or 1.0.1, update first. Then run `rufa logout` and
+`rufa login` on that computer: your old key stops working. If `rufa logout` says that Rufa did not confirm this, or if you
+made a key yourself, revoke the key in the Arena under Settings → Authentication → API keys. Such code could also read other
+keys and files on that computer, so change those keys too.
+
+**New in 1.0.2**
+
+- **Code of a project.** Opening a project no longer runs code from its files. Skills, commands and agents can only have a
+  header in YAML or JSON. Add-ons of a project still run only after your yes.
+- **Programs by their name.** A program that Rufa Coder starts by itself is never taken from a project that you work in, also
+  when your `PATH` has a folder of the project in it. This also holds for local MCP servers: for a program of the project,
+  write its path in the command.
+- **Path aliases in add-ons.** An add-on can no longer use the `paths` of a `tsconfig.json`. Use `imports` in its
+  `package.json` instead.
+- **The start command that you saved for new working copies** belongs to the folder where you saved it. If it does not run any
+  more, save it once more there.
+- **The installer** says when there were too many downloads at the same time, and which computers have no version yet.
 
 **New in 1.0.1.** Rufa Coder now checks a file again right before it writes. If you changed it in the
 meantime, it leaves your version alone and asks again.
@@ -51,7 +67,7 @@ meantime, it leaves your version alone and asks again.
   skills and sub-agents you allowed. Commands and everything outside the folder still ask each time.
   Allow only web sites that you would also trust with what you type.
 - **Programs of a project.** In 1.0.0, a downloaded project could start its own programs on your computer as soon as you
-  opened it, through its own settings. Version 1.0.1 no longer does this for git settings, Mercurial settings and formatters.
+  opened it, through its own settings. Version 1.0.1 stopped this for git settings, Mercurial settings and formatters.
   This changes a few things:
   - Mercurial is off. Rufa Coder treats such a folder like one without version control.
   - Git runs without the project's own git settings. Rufa Coder needs git 2.25 or newer. Your own git settings still count,
@@ -63,14 +79,8 @@ meantime, it leaves your version alone and asks again.
   - In a repository that you cloned without its full content, Rufa Coder does not fetch the missing parts.
   - Repositories that settings name as references are fetched only over https or ssh, not over http.
 - **Formatters** run only in a project whose Rufa Coder settings you have approved. In a project without such settings they
-  do not run in this version. A formatter that runs code of the project, such as Prettier, needs its name in your own
+  do not run. A formatter that runs code of the project, such as Prettier, needs its name in your own
   settings as well.
-- **Known limit: projects from others.** A project that someone prepared for this can in some cases still run its own code
-  on your computer without a question. Such code can read your Rufa key and other keys and files on that computer. Open only
-  projects from people you trust. If you opened a project from someone you don't trust, run `rufa logout` and `rufa login`
-  afterwards, and change other keys kept on that computer. Version 1.0.2 will fix this.
-- **The start command that you saved for new working copies** from 1.0.0 does not run any more. Save it once more. Known limit:
-  with several folders of the same git address, it can be saved for the folder that was opened first.
 - **Your Rufa key** is no longer given to the programs that Rufa Coder starts.
 - **You decide where things go.** A project can no longer choose a model provider or change its address. Each address of an
   MCP server, a skill or a plugin that it names needs your yes. A project can no longer put variables or files of

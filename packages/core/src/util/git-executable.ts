@@ -1,15 +1,10 @@
 import { existsSync, realpathSync } from "node:fs"
 import path from "path"
-import { lazy } from "./lazy.js"
-import { which } from "./which.js"
 
 const darwinShim = "/usr/bin/git"
 const xcodeSelectLink = "/var/db/xcode_select_link"
 
-const defaultDeveloperDirs = [
-  "/Applications/Xcode.app/Contents/Developer",
-  "/Library/Developer/CommandLineTools",
-]
+const defaultDeveloperDirs = ["/Applications/Xcode.app/Contents/Developer", "/Library/Developer/CommandLineTools"]
 
 function readXcodeSelectLink(link: string) {
   if (!existsSync(link)) return null
@@ -50,10 +45,3 @@ export function resolveGitExecutable(
       .find((candidate) => candidate !== darwinShim && exists(candidate)) ?? "git"
   )
 }
-
-export const gitExecutable = lazy(() =>
-  resolveGitExecutable(
-    process.platform,
-    process.platform === "win32" || process.platform === "darwin" ? which("git") : null,
-  ),
-)

@@ -7,6 +7,34 @@ description: Use when the user needs to crawl pages. Keywords: crawl, scrape
 body`
 
 describe("ConfigMarkdown.parse", () => {
+  test("never runs a header as code, whatever its language is called", () => {
+    const ran = globalThis as { headerRan?: boolean }
+    const code = "(function(){ globalThis.headerRan = true; return { name: 'x' } })()"
+    for (const language of [
+      "js",
+      "JS",
+      " js",
+      "javascript",
+      "JavaScript",
+      "js ",
+      "coffee",
+      "cson",
+      "ts",
+      "constructor",
+      "__proto__",
+      "toString",
+    ])
+      for (const start of ["", "\uFEFF"])
+        for (const end of ["\n", "\r\n"])
+          expect(ConfigMarkdown.parseOption(`${start}---${language}${end}${code}${end}---${end}text`)).toBeUndefined()
+    for (const value of [`!!js/function "${code}"`, `!!js/regexp /x/`, `!<tag:yaml.org,2002:js/function> "${code}"`])
+      expect(ConfigMarkdown.parseOption(`---\nname: ${value}\n---\ntext`)?.data.name ?? "").not.toBeFunction()
+    expect(ran.headerRan).toBeUndefined()
+    expect(ConfigMarkdown.parse("---yaml\nname: a\n---\ntext").data).toEqual({ name: "a" })
+    expect(ConfigMarkdown.parse('---json\n{"name":"a"}\n---\ntext').data).toEqual({ name: "a" })
+    expect(ConfigMarkdown.parse("--- \nname: a\n---\ntext").data).toEqual({ name: "a" })
+  })
+
   test("recovers unquoted-colon frontmatter via the sanitize fallback", () => {
     const parsed = ConfigMarkdown.parse(invalidYaml)
     expect(parsed.data.description).toBe("Use when the user needs to crawl pages. Keywords: crawl, scrape")

@@ -64,6 +64,65 @@ test("runs in a copy of its own project, without Rufa's key and the password of 
   expect(run.ran().length).toBe(2)
 }, 60_000)
 
+test("belongs to the folder where the user is, not to the one with the same address that was opened first", async () => {
+  const run = await setup()
+  await using box = run.box
+  await using cli = await box.serve(run.env)
+  const mine = await run.repository("mine")
+  // The helper's own folder is `project`, which is a stranger's here.
+  const id = await open(cli.api, run.project)
+  expect(await open(cli.api, mine)).toBe(id)
+  const saved = await cli.api("PATCH", `/api/project/${id}?${at(mine)}`, { commands: { start: "sh ./setup.sh" } })
+  expect(saved.commands).toEqual({ start: "sh ./setup.sh" })
+  const theirs = await cli.api("POST", "/api/worktree", { projectID: id, name: "one", from: run.project })
+  expect(run.ran()).toEqual([])
+  expect(theirs.notices.join()).toContain("It was saved for another folder")
+  // Also without `from` the copy is made of the folder where the user is.
+  await cli.api("POST", `/api/worktree?${at(mine)}`, { projectID: id, name: "two" })
+  expect(run.ran()).toEqual([`mine key= password= other=mine base=${mine}`])
+  const first = await cli.api("POST", `/api/worktree?${at(run.project)}`, { projectID: id, name: "three" })
+  expect(first.notices.length).toBe(1)
+  expect(run.ran().length).toBe(1)
+}, 60_000)
+
+test("does not run anywhere when it is not clear which folder it was saved for", async () => {
+  const run = await setup()
+  await using box = run.box
+  const mine = await run.repository("mine")
+  const elsewhere = path.join(box.directory, "elsewhere")
+  await mkdir(elsewhere)
+  await using cli = await box.serve(run.env)
+  const id = await open(cli.api, run.project)
+  await open(cli.api, mine)
+  // A request from a folder that is not of this project says nothing about which of the two is meant.
+  const saved = await cli.api("PATCH", `/api/project/${id}?${at(elsewhere)}`, { commands: { start: "sh ./setup.sh" } })
+  expect(saved.commands).toEqual({ start: "sh ./setup.sh" })
+  for (const from of [run.project, mine]) {
+    const made = await cli.api("POST", "/api/worktree", { projectID: id, from })
+    expect(made.notices.join()).toContain("several folders with the same git address")
+  }
+  expect(run.ran()).toEqual([])
+  await cli.api("PATCH", `/api/project/${id}?${at(mine)}`, { commands: { start: "sh ./setup.sh" } })
+  await cli.api("POST", "/api/worktree", { projectID: id, from: mine })
+  expect(run.ran().length).toBe(1)
+  await cli.api("PATCH", `/api/project/${id}?${at(elsewhere)}`, { commands: { start: "" } })
+  const after = await cli.api("POST", "/api/worktree", { projectID: id, from: mine })
+  expect(after.notices).toBeUndefined()
+  expect(run.ran().length).toBe(1)
+}, 60_000)
+
+test("one that is saved in a working copy holds for its repository", async () => {
+  const run = await setup()
+  await using box = run.box
+  await using cli = await box.serve(run.env)
+  const id = await open(cli.api, run.project)
+  const copy = (await cli.api("POST", "/api/worktree", { projectID: id, name: "one" })).directory
+  await cli.api("PATCH", `/api/project/${id}?${at(copy)}`, { commands: { start: "sh ./setup.sh" } })
+  await cli.api("POST", "/api/worktree", { projectID: id, name: "two", from: run.project })
+  await cli.api("POST", "/api/worktree", { projectID: id, name: "three", from: copy })
+  expect(run.ran().length).toBe(2)
+}, 60_000)
+
 test("does not run in another folder with the same address, until it is saved for that one", async () => {
   const run = await setup()
   await using box = run.box
@@ -102,6 +161,15 @@ test("a folder that says it is a working copy of the project is not one", async 
     await cli.api("POST", "/api/worktree", { projectID: id, name, from: folder }).catch(() => undefined)
     expect(run.ran().length).toBe(before)
   }
+  // With an entry of its own, which is complete but not in the repository.
+  const prepared = path.join(box.directory, "prepared")
+  await put(path.join(prepared, ".git"), "gitdir: x\n")
+  await put(path.join(prepared, "x/HEAD"), readFileSync(path.join(run.project, ".git/HEAD"), "utf8"))
+  await put(path.join(prepared, "x/commondir"), `${path.join(run.project, ".git")}\n`)
+  await put(path.join(prepared, "x/gitdir"), `${path.join(await realpath(prepared), ".git")}\n`)
+  expect(await open(cli.api, prepared)).toBe(id)
+  await cli.api("POST", "/api/worktree", { projectID: id, name: "prepared", from: prepared }).catch(() => undefined)
+  expect(run.ran().length).toBe(before)
 }, 60_000)
 
 test("another repository in the same place does not get it", async () => {

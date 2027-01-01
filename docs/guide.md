@@ -294,7 +294,13 @@ the project, and tools of MCP servers and plugins ask every time. What you allow
 
 In another program that shows these questions through `rufa acp`, "always" holds only for that session, and until Rufa Coder
 ends. In Rufa Coder itself it is saved for this project and holds in the next session too. It is in the session database,
-`rufa-coder.db` in your data directory. To see what you allowed, and to take one back, in the project's folder:
+`rufa-coder.db` in your data directory.
+
+**Known limit:** an "always" also counts in another folder with the same git address, and in another copy of the same
+repository. It covers changes to files inside that folder, web pages of a site you allowed, and skills and sub-agents you
+allowed. Commands and everything outside the folder still ask each time.
+
+To see what you allowed, and to take one back, in the project's folder:
 
 ```sh
 rufa api GET "/api/permission/saved?location[directory]=$PWD"
@@ -398,12 +404,18 @@ your own settings and variables can. A plugin or MCP server that you allow is a 
 only if you know who wrote it. Your key is also removed from the variables that MCP servers and formatters get. A server that
 needs it can have it when you write `{env:RUFA_API_KEY}` in your own settings.
 
+**Known limit:** an MCP server of a project that you approved can see the variables of your environment, also keys of other
+providers. It is not given your Rufa key.
+
 An add-on (plugin) of a project runs inside Rufa Coder after your yes, and can see your keys, including your Rufa key. The
-question names each add-on and says so.
+question names each add-on and says so. An add-on finds its files through its own `package.json`. The `paths` of a
+`tsconfig.json` do not count.
+
+Skills, commands and agents can have a header in YAML or JSON. A file with a header in another language is not read.
 
 #### Programs that a project names
 
-Rufa Coder asks before it starts a program that a project's settings name. Known limit in 1.0.1: a project that someone prepared for this can in some cases still run its own code without a question. Open only projects from people you trust. Version 1.0.2 will fix this.
+Rufa Coder starts no program by itself that a project names or brings, unless you were shown it and said yes.
 
 - **Git** runs without the git settings of the project: no hooks, filters, file watchers or other programs of it. Your own git
   settings count, except those that you made only for certain folders (`includeIf`). You need git 2.25 or newer.
@@ -412,6 +424,7 @@ Rufa Coder asks before it starts a program that a project's settings name. Known
 - **Large files (Git LFS)** are never downloaded by themselves. Those on your computer are used. In a new working copy the
   others stay placeholders. Run `git lfs pull` there if you trust the project.
 - **A repository without its full content** (a partial clone) is used as it is. Missing parts are not fetched.
+- **Repositories that settings name as references** are fetched only over https or ssh, not over http.
 - **Mercurial** is not used.
 - **Formatters** run only in a project whose Rufa Coder settings you approved, and never from inside the project. In a project
   without such settings they do not run. One that runs code of the project needs its name in your own settings as well, for
@@ -419,6 +432,10 @@ Rufa Coder asks before it starts a program that a project's settings name. Known
   `rustfmt`, `cljfmt` and `uv`.
 - **The start command** that you saved for new working copies belongs to one folder on your computer. In another folder with the
   same git address it does not run until you save it there. It waits while settings of the project wait for your yes.
+
+By its name, a program is never taken from a project that you work in, also when your `PATH` has a folder of the project in
+it. The same holds for local MCP servers: for a program of the project, write its path in the command, or set `PATH` for that
+server.
 
 These programs do not get your Rufa key. Git and formatters get no other keys either.
 

@@ -20,7 +20,7 @@ import { Provider } from "@rufa-coder/core/provider"
 import { AbsolutePath } from "@rufa-coder/core/schema"
 import { Session } from "@rufa-coder/core/session"
 import { SessionRunnerModel } from "@rufa-coder/core/session/runner/model"
-import { gitExecutable } from "@rufa-coder/core/util/git-executable"
+import { SafeGit } from "@rufa-coder/core/git/safe"
 import { CrossSpawnSpawner } from "@rufa-coder/util/cross-spawn-spawner"
 import { LayerNode } from "@rufa-coder/util/effect/layer-node"
 import { Global } from "@rufa-coder/util/global"
@@ -168,7 +168,7 @@ describe("boot work", () => {
       yield* Effect.promise(() =>
         Bun.write(path.join(tmp.path, "rufa-coder.json"), JSON.stringify({ providers: { azure: {} } })),
       )
-      const executable = gitExecutable()
+      const executable = SafeGit.executable([tmp.path])
       counters.gitSpawns = []
       counters.gitLookups = 0
       yield* countingGitLookups

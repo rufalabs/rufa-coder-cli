@@ -6,6 +6,7 @@ import { WorktreeError } from "@rufa-coder/protocol/groups/worktree"
 import { Effect } from "effect"
 import { HttpApiBuilder, HttpApiSchema } from "effect/http-api"
 import { Api } from "../api"
+import { requestProject } from "../location"
 
 export const WorktreeHandler = HttpApiBuilder.group(Api, "server.worktree", (handlers) =>
   Effect.gen(function* () {
@@ -14,7 +15,13 @@ export const WorktreeHandler = HttpApiBuilder.group(Api, "server.worktree", (han
       .handle("worktree.list", (ctx) =>
         worktrees.list(ctx.query).pipe(Effect.catchTag("Project.NotFoundError", missingProject)),
       )
-      .handle("worktree.create", (ctx) => worktrees.create(ctx.payload).pipe(badRequest))
+      .handle("worktree.create", (ctx) =>
+        Effect.gen(function* () {
+          // The project's first folder can be another repository with the same address.
+          const here = ctx.payload.from ? undefined : yield* requestProject(ctx.request, ctx.payload.projectID)
+          return yield* worktrees.create(here ? { ...ctx.payload, from: here.canonical } : ctx.payload)
+        }).pipe(badRequest),
+      )
       .handle("worktree.remove", (ctx) =>
         worktrees.remove(ctx.payload).pipe(badRequest, Effect.as(HttpApiSchema.NoContent.make())),
       )

@@ -113,6 +113,19 @@ const wsReexportPlugin: BunPlugin = {
   },
 }
 
+// js-yaml looks for a package that is not packed when it starts, so the program would look for it where it was started.
+const hiddenLookupPlugin: BunPlugin = {
+  name: "hidden-lookup",
+  setup(build) {
+    build.onLoad({ filter: /js-yaml[/\\]lib[/\\]js-yaml[/\\]type[/\\]js[/\\]function\.js$/ }, async (args) => {
+      const source = await Bun.file(args.path).text()
+      const lookup = "esprima = _require('esprima');"
+      if (source.split(lookup).length !== 2) throw new Error(`${args.path} has changed: look at how it finds esprima`)
+      return { contents: source.replace(lookup, ""), loader: "js" }
+    })
+  },
+}
+
 for (const item of targets) {
   const rufaCoderPty = await resolveRufaCoderPty({
     platform: item.os,
@@ -208,6 +221,7 @@ export default { path: file, sha256: ${JSON.stringify(ripgrep.sha256)} }`
       simulationGraphPlugin,
       modelsSnapshot,
       licensesPlugin(licenses),
+      hiddenLookupPlugin,
       bundledPlugin,
     ],
     external: ["node-gyp"],
@@ -219,18 +233,13 @@ export default { path: file, sha256: ${JSON.stringify(ripgrep.sha256)} }`
     compile: {
       autoloadBunfig: false,
       autoloadDotenv: false,
-      autoloadTsconfig: true,
+      // The one of a project would decide where the names in this program lead. Add-ons need the other one for their packages.
+      autoloadTsconfig: false,
       autoloadPackageJson: true,
       target: target.replace(binary, "bun") as Bun.Build.CompileTarget,
       ...(executablePath ? { executablePath } : {}),
       outfile: path.join(outdir, name, "bin", binary),
-      execArgv: [
-        "--smol",
-        `--user-agent=${Brand.app}/${Script.version}`,
-        "--use-system-ca",
-        "--no-warnings",
-        "--",
-      ],
+      execArgv: ["--smol", `--user-agent=${Brand.app}/${Script.version}`, "--use-system-ca", "--no-warnings", "--"],
       windows: {},
     },
     define: {

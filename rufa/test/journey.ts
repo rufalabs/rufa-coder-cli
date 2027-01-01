@@ -38,7 +38,9 @@ function check(what: string, ok: boolean, detail: unknown = "") {
 }
 
 const sums = readFileSync(path.join(release, "SHA256SUMS"), "utf8")
-const sum = createHash("sha256").update(readFileSync(path.join(release, archive))).digest("hex")
+const sum = createHash("sha256")
+  .update(readFileSync(path.join(release, archive)))
+  .digest("hex")
 check("the archive has the published checksum", sums.includes(`${sum}  ${archive}`))
 
 const downloads = Bun.serve({
@@ -97,7 +99,11 @@ const holding = async (text: string) => (await files(home)).filter((file) => rea
 
 try {
   const installed = await shell(`curl -fsSL ${base}/install.sh | sh`)
-  check("the one-line command installs", installed.code === 0 && existsSync(`${home}/.local/bin/rufa`), installed.output)
+  check(
+    "the one-line command installs",
+    installed.code === 0 && existsSync(`${home}/.local/bin/rufa`),
+    installed.output,
+  )
   const said = await run(["rufa", "--version"])
   check(`rufa --version says ${version}`, said.output.trim() === `rufa-coder v${version}`, said.output)
 
@@ -119,7 +125,11 @@ try {
   })
   await opened
   const [key] = site.keys
-  check("rufa login signs in through the browser", login.code === 0 && login.output.includes("person@example.com") && key !== undefined, login.output)
+  check(
+    "rufa login signs in through the browser",
+    login.code === 0 && login.output.includes("person@example.com") && key !== undefined,
+    login.output,
+  )
   check("the key is not printed", !login.output.includes(key!))
   check("the website saw nothing against the contract", site.problems.length === 0, site.problems)
   const licences = await run(["rufa", "licenses"])
@@ -131,31 +141,75 @@ try {
     licences.output.slice(0, 300),
   )
   const usage = await run(["rufa", "usage"], web)
-  check("rufa usage shows the package and the use", usage.output.includes("34 %") && usage.output.includes("12 %"), usage.output)
+  check(
+    "rufa usage shows the package and the use",
+    usage.output.includes("34 %") && usage.output.includes("12 %"),
+    usage.output,
+  )
   const chat = await run(["rufa", "run", "hello"], web)
   check("a chat gets an answer", chat.output.includes("MOCK ANSWER"), chat.output)
 
-  const offered = (server: { chats(): readonly { body?: any }[] }) =>
-    [...new Set(server.chats().filter((item) => item.body.tools?.length).map((item) => item.body.tools.map((tool: any) => tool.function.name).toSorted().join(" ")))]
+  const offered = (server: { chats(): readonly { body?: any }[] }) => [
+    ...new Set(
+      server
+        .chats()
+        .filter((item) => item.body.tools?.length)
+        .map((item) =>
+          item.body.tools
+            .map((tool: any) => tool.function.name)
+            .toSorted()
+            .join(" "),
+        ),
+    ),
+  ]
   {
     await writeFile(path.join(project, "note.txt"), "old text\n")
-    await using model = mock({ call: { name: "write", input: { path: path.join(project, "note.txt"), content: "new text\n" } } })
+    await using model = mock({
+      calls: [
+        { name: "read", input: { path: path.join(project, "note.txt") } },
+        { name: "write", input: { path: path.join(project, "note.txt"), content: "new text\n" } },
+      ],
+    })
     const env = { RUFA_API_BASE_URL: model.url }
     const refused = await run(["rufa", "run", "--standalone", "change note.txt"], env)
-    check("an edit without a yes is refused", refused.output.includes("permission requested") && readFileSync(path.join(project, "note.txt"), "utf8") === "old text\n", refused.output)
+    check(
+      "an edit without a yes is refused",
+      refused.output.includes("permission requested") &&
+        readFileSync(path.join(project, "note.txt"), "utf8") === "old text\n",
+      refused.output,
+    )
     const tools = offered(model)
-    check("the model is offered exactly eleven tools", tools.length === 1 && tools[0] === "cancel edit glob grep question read shell skill subagent webfetch write", tools)
+    check(
+      "the model is offered exactly eleven tools",
+      tools.length === 1 && tools[0] === "cancel edit glob grep question read shell skill subagent webfetch write",
+      tools,
+    )
     console.log(`    ${tools[0]}`)
   }
   {
-    await using model = mock({ call: { name: "write", input: { path: path.join(project, "note.txt"), content: "new text\n" } } })
-    const edited = await run(["rufa", "run", "--standalone", "--auto", "change note.txt"], { RUFA_API_BASE_URL: model.url })
-    check("an allowed edit changes the file", readFileSync(path.join(project, "note.txt"), "utf8") === "new text\n", edited.output)
+    await using model = mock({
+      calls: [
+        { name: "read", input: { path: path.join(project, "note.txt") } },
+        { name: "write", input: { path: path.join(project, "note.txt"), content: "new text\n" } },
+      ],
+    })
+    const edited = await run(["rufa", "run", "--standalone", "--auto", "change note.txt"], {
+      RUFA_API_BASE_URL: model.url,
+    })
+    check(
+      "an allowed edit changes the file",
+      readFileSync(path.join(project, "note.txt"), "utf8") === "new text\n",
+      edited.output,
+    )
   }
   {
     await using model = mock({ command: "touch was-run" })
     const refused = await run(["rufa", "run", "--standalone", "run it"], { RUFA_API_BASE_URL: model.url })
-    check("a command without a yes does not run", refused.output.includes("permission requested: shell") && !existsSync(path.join(project, "was-run")), refused.output)
+    check(
+      "a command without a yes does not run",
+      refused.output.includes("permission requested: shell") && !existsSync(path.join(project, "was-run")),
+      refused.output,
+    )
     await using again = mock({ command: "touch was-run" })
     await run(["rufa", "run", "--standalone", "--auto", "run it"], { RUFA_API_BASE_URL: again.url })
     check("an allowed command runs", existsSync(path.join(project, "was-run")))
@@ -173,14 +227,21 @@ try {
   check("no key is left on the computer", left.length === 0, left)
 
   const again = await run(["sh", path.join(root, "install"), "--uninstall"])
-  check("the git way uninstalls the same program", again.code === 0 && !existsSync(`${home}/.local/bin/rufa`), again.output)
+  check(
+    "the git way uninstalls the same program",
+    again.code === 0 && !existsSync(`${home}/.local/bin/rufa`),
+    again.output,
+  )
   const cloned = await run(["sh", path.join(root, "install")])
   const same = await run(["cmp", `${home}/.local/bin/rufa`, path.join(release, "..", `rufa-coder-${target}`, "rufa")])
   check("the git way installs the same program", cloned.code === 0 && same.code === 0, cloned.output + same.output)
 
   const removed = await shell(`curl -fsSL ${base}/install.sh | sh -s -- --uninstall`)
   check("uninstall removes the program", removed.code === 0 && !existsSync(`${home}/.local/bin/rufa`), removed.output)
-  check("the profile is as before", !existsSync(`${home}/.bashrc`) || !readFileSync(`${home}/.bashrc`, "utf8").includes("rufa"))
+  check(
+    "the profile is as before",
+    !existsSync(`${home}/.bashrc`) || !readFileSync(`${home}/.bashrc`, "utf8").includes("rufa"),
+  )
   console.log(`\n${done} checks passed on ${process.platform}-${process.arch} (${version})`)
 } finally {
   downloads.stop(true)

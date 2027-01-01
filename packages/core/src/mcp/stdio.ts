@@ -6,6 +6,7 @@ import { ChildProcess } from "effect/process"
 import type { ChildProcessHandle } from "effect/process/ChildProcessSpawner"
 import { Environment } from "../environment/index.js"
 import { Rufa } from "@rufa-coder/util/rufa"
+import { TrustedExecutable } from "@rufa-coder/util/trusted-executable"
 import { FileAccess } from "../file-access.js"
 import { toError } from "./errors.js"
 
@@ -107,7 +108,12 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           const handle = yield* environment.spawner.spawn(
             ChildProcess.make(options.command, [...options.args], {
               cwd: options.cwd,
-              env: { ...Rufa.withoutSecrets, ...options.environment },
+              env: {
+                ...Rufa.withoutSecrets,
+                // `npx` is the user's own, not a file of that name in a project, unless the settings name a PATH.
+                ...(environment.local ? { PATH: TrustedExecutable.searchPath([options.cwd]) } : {}),
+                ...options.environment,
+              },
               extendEnv: true,
               stdin: { stream: Stream.encodeText(Stream.fromQueue(outgoing)), endOnDone: true },
               stdout: "pipe",
