@@ -403,7 +403,7 @@ question names each add-on and says so.
 
 #### Programs that a project names
 
-Rufa Coder starts no program by itself that a project names or brings, unless you were shown it and said yes.
+Rufa Coder asks before it starts a program that a project's settings name. Known limit in 1.0.1: a project that someone prepared for this can in some cases still run its own code without a question. Open only projects from people you trust. Version 1.0.2 will fix this.
 
 - **Git** runs without the git settings of the project: no hooks, filters, file watchers or other programs of it. Your own git
   settings count, except those that you made only for certain folders (`includeIf`). You need git 2.25 or newer.
