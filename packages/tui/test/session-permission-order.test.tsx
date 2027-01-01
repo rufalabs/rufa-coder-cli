@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import type { PermissionRequest, SessionInfo } from "@rufa-coder/client"
+import { ANSWER_QUIET, ANSWER_REPEAT } from "../src/util/answer-guard"
 import { createAppFixture } from "./fixture/app"
 import { directory, json } from "./fixture/tui-client"
 
@@ -65,8 +66,21 @@ test("a newer root permission does not replace the shown subagent permission", a
   expect(setup.captureCharFrame()).toContain("echo CHILD_FIRST")
   expect(setup.captureCharFrame()).not.toContain("echo ROOT_SECOND")
 
+  await Bun.sleep(ANSWER_QUIET + 50)
+  // Reject is marked first. For a sub-agent it asks for the reason, and going back answers nothing.
   setup.mockInput.pressEnter()
-  await setup.waitFor(() => replies.length === 1)
+  await Bun.sleep(ANSWER_REPEAT + 50)
+  await setup.flush()
+  expect(setup.captureCharFrame()).toContain("Reject permission")
+  setup.mockInput.pressEscape()
+  await Bun.sleep(ANSWER_QUIET + 50)
+  await setup.flush()
+  expect(setup.captureCharFrame()).toContain("echo CHILD_FIRST")
+  expect(replies).toEqual([])
+  setup.mockInput.pressTab()
+  setup.mockInput.pressEnter()
+  await Bun.sleep(ANSWER_REPEAT + 50)
+  for (const end = Date.now() + 5_000; replies.length === 0 && Date.now() < end; await Bun.sleep(5)) await setup.flush()
   expect(replies).toEqual([childRequest.id])
   setup.events.emit({
     id: "evt_child_replied",
@@ -75,4 +89,4 @@ test("a newer root permission does not replace the shown subagent permission", a
     data: { sessionID: child.id, requestID: childRequest.id, reply: "once" },
   })
   await setup.waitForFrame((frame) => frame.includes("echo ROOT_SECOND"))
-})
+}, 20_000)

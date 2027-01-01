@@ -1,4 +1,4 @@
-**Rufa Coder 1.0.2**, the coding agent for your terminal by Rufa Labs, made for our model Rufa Dev.
+**Rufa Coder 1.0.3**, the coding agent for your terminal by Rufa Labs, made for our model Rufa Dev.
 
 **Open only projects from people you trust. Do not open folders you downloaded from strangers.**
 
@@ -24,6 +24,10 @@ If you have opened projects from people you don't trust with 1.0.0 or 1.0.1, upd
 `rufa login` on that computer: your old key stops working. If `rufa logout` says that Rufa did not confirm this, or if you
 made a key yourself, revoke the key in the Arena under Settings → Authentication → API keys. Such code could also read other
 keys and files on that computer, so change those keys too.
+
+**New in 1.0.3**
+
+- **Clearer keys in the permission question.**
 
 **New in 1.0.2**
 
@@ -52,8 +56,8 @@ meantime, it leaves your version alone and asks again.
 - **Every command asks.** "Always allow" is gone for commands, for files outside the project and for tools of MCP servers and
   plugins, because the same words can do something else later. In 1.0.0, "always" for one `rm` also allowed other
   deletions. What you allowed there for these no longer counts. Rules in your own settings still do.
-- **The question shows more:** the whole text of the command and the folder where it runs. In a question, Enter means
-  "Allow once" and Escape means "No". Read the question before you press Enter.
+- **The question shows more:** the whole text of the command and the folder where it runs. Read the question before you
+  answer it.
 - **Settings of a project.** Rufa Coder asks again when settings, plugins or rules that you allowed have changed, for
   example after `git pull`. Projects that you allowed in 1.0.0 are asked about once more. A project can no longer allow
   commands, or anything outside its folder, without a question. What you forbid, and plan mode, always win over it.

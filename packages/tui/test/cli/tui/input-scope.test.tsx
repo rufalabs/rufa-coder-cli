@@ -20,6 +20,7 @@ import { emptyThemeSource, tmpdir } from "../../fixture/fixture"
 import { createApi, createEventStream, createFetch, json } from "../../fixture/tui-client"
 import { TestTuiContexts } from "../../fixture/tui-environment"
 import { createTuiResolvedConfig } from "../../fixture/tui-runtime"
+import { ANSWER_QUIET, ANSWER_REPEAT } from "../../../src/util/answer-guard"
 
 async function mountPanes(root: string, render: () => JSX.Element, parentID?: string) {
   const [active, setActive] = createSignal(false)
@@ -247,7 +248,15 @@ test("permission layers leave the focused peer's Enter and navigation alone unti
     expect(panes.app.renderer.currentFocusedEditor?.id).toBe(panes.peer.id)
 
     panes.setActive(true)
+    // An Enter right after the question appeared answers nothing.
     panes.app.mockInput.pressEnter()
+    await Bun.sleep(ANSWER_REPEAT + 50)
+    await panes.app.flush()
+    expect(panes.replies).toEqual([])
+    await Bun.sleep(ANSWER_QUIET + 50)
+    panes.app.mockInput.pressTab()
+    panes.app.mockInput.pressEnter()
+    await Bun.sleep(ANSWER_REPEAT + 50)
     await panes.app.waitFor(() => panes.replies.length === 1)
     expect(panes.replies).toEqual([{ decision: "once" }])
     expect(panes.submissions).toHaveLength(1)

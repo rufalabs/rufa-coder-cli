@@ -1,6 +1,6 @@
 import { createStore } from "solid-js/store"
 import { LongText } from "../../ui/long-text"
-import { createMemo, For, Match, Show, Switch } from "solid-js"
+import { createMemo, For, Match, onCleanup, Show, Switch } from "solid-js"
 import { Portal, useRenderer, type JSX } from "@opentui/solid"
 import { Brand } from "@rufa-coder/util/brand"
 import { useTerminalDimensions } from "../../util/terminal-dimensions"
@@ -18,7 +18,9 @@ import {
   permissionOptionLabel,
   permissionPresentation,
 } from "../../util/permission"
+import { createAnswerGuard } from "../../util/answer-guard"
 import { getScrollAcceleration } from "../../util/scroll"
+import { stringWidth } from "../../util/string-width"
 import { useConfig, useCursorStyle } from "../../config"
 import { Keymap } from "../../context/keymap"
 import { useInteractivity } from "../../context/interactivity"
@@ -27,7 +29,7 @@ import { SimulationSemantics } from "../../simulation/semantics"
 import { PatchDiff } from "../../component/patch-diff"
 import { useToast } from "../../ui/toast"
 
-type PermissionStage = "permission" | "reject"
+type PermissionStage = "permission" | "always" | "reject"
 
 function EditBody(props: { file?: string; diff?: string; patch?: string }) {
   const theme = useTheme()
@@ -176,6 +178,27 @@ export function PermissionPrompt(props: {
           }}
         />
       </Match>
+      <Match when={store.stage === "always"}>
+        <SessionQuestion
+          id="session.permission.always"
+          title="Always allow"
+          semanticLabel={`Always allow: ${props.request.action}`}
+          instance={props.request.id}
+          width={props.width}
+          body={(_option, room) => (
+            <LongText room={room()} mode="base">
+              <AlwaysBody request={props.request} />
+            </LongText>
+          )}
+          options={{ cancel: permissionOptionLabel("cancel"), confirm: permissionOptionLabel("confirm") }}
+          escapeKey="cancel"
+          fullscreen
+          onSelect={(option) => {
+            if (option === "confirm") reply("always")
+            else setStore("stage", "permission")
+          }}
+        />
+      </Match>
       <Match when={store.stage === "permission"}>
         {(() => {
           const current = permissionPresentation(
@@ -285,19 +308,16 @@ export function PermissionPrompt(props: {
                   }
                 >
                   <LongText room={room()} mode="base">
-                    <box paddingLeft={1} gap={1}>
-                      <For each={permissionAlwaysLines(props.request)}>
-                        {(line, index) => <text fg={index() === 0 ? theme.text.muted : theme.text.base}>{line}</text>}
-                      </For>
-                    </box>
+                    <AlwaysBody request={props.request} />
                   </LongText>
                 </Show>
               )}
+              // The first one is marked. What allows the most is the farthest from it.
               options={{
-                once: permissionOptionLabel("once"),
-                ...(props.request.save?.length ? { always: permissionOptionLabel("always") } : {}),
                 reject: permissionOptionLabel("reject"),
                 ...(notes.alsoWaiting.length > 0 ? { other: "Open other session" } : {}),
+                once: permissionOptionLabel("once"),
+                ...(props.request.save?.length ? { always: permissionOptionLabel("always") } : {}),
               }}
               escapeKey="reject"
               fullscreen
@@ -310,7 +330,7 @@ export function PermissionPrompt(props: {
                   return
                 }
                 if (option === "always") {
-                  reply("always")
+                  setStore("stage", "always")
                   return
                 }
                 if (option === "reject") {
@@ -330,6 +350,17 @@ export function PermissionPrompt(props: {
         })()}
       </Match>
     </Switch>
+  )
+}
+
+function AlwaysBody(props: { request: PermissionRequest }) {
+  const theme = useTheme()
+  return (
+    <box paddingLeft={1} gap={1}>
+      <For each={permissionAlwaysLines(props.request)}>
+        {(line, index) => <text fg={index() === 0 ? theme.text.muted : theme.text.base}>{line}</text>}
+      </For>
+    </box>
   )
 }
 
@@ -495,13 +526,36 @@ export function SessionQuestion<const T extends Record<string, string>>(props: {
     selected: keys[0],
     expanded: false,
   })
-  const narrow = createMemo(() => (store.expanded ? dimensions().width : (props.width ?? dimensions().width)) < 80)
-  // Without the border rows, the header and the row of choices, which takes more rows in a narrow window.
-  const room = () => (store.expanded ? dimensions().height - 11 : 8) - (narrow() ? 3 : 0)
   const shortcuts = Keymap.useShortcuts()
+  const hint = createMemo(() => (store.expanded ? "minimize" : "fullscreen"))
+  const escape = () => (store.expanded ? hint() : props.options[props.escapeKey!]!.toLowerCase())
+  const selectHint = keys.length > 1 ? "←/→ or tab" : ""
+  const choicesWidth = keys.reduce((total, key) => total + stringWidth(props.options[key]) + 3, -1)
+  const hintsWidth = createMemo(
+    () =>
+      (props.fullscreen ? stringWidth(`${shortcuts.get("permission.prompt.fullscreen")} ${hint()}`) + 2 : 0) +
+      stringWidth(
+        `${selectHint ? `${selectHint} select, ` : ""}enter confirm${props.escapeKey ? `, esc ${escape()}` : ""}`,
+      ),
+  )
+  // Without the border and the padding.
+  const inner = createMemo(() => (store.expanded ? dimensions().width - 4 : (props.width ?? dimensions().width)) - 6)
+  const narrow = createMemo(() => choicesWidth + 1 + hintsWidth() > inner())
+  // Without the border rows, the header and the row of choices, which takes more rows in a narrow window.
+  const room = () =>
+    (store.expanded ? dimensions().height - 11 : 8) - (narrow() ? 3 : 0) - (hintsWidth() > inner() ? 1 : 0)
+  const guard = createAnswerGuard()
+  onCleanup(guard.cancel)
+  // It stops at both ends, so that no key leads from the first choice to the last.
+  const move = (step: -1 | 1) =>
+    guard.move(() => {
+      const index = keys.indexOf(store.selected) + step
+      setStore("selected", keys[Math.min(Math.max(index, 0), keys.length - 1)])
+    })
   const id = () => props.id ?? "session.permission"
   const group = () => props.group ?? "Permission"
   const dismiss = () => {
+    guard.cancel()
     if (store.expanded) {
       setStore("expanded", false)
       return
@@ -536,38 +590,25 @@ export function SessionQuestion<const T extends Record<string, string>>(props: {
         : []),
       ...(keys.length > 1
         ? [
-            {
-              bind: "left,h",
-              title: "Previous option",
-              group: group(),
-              run: () => {
-                const index = keys.indexOf(store.selected)
-                setStore("selected", keys[(index - 1 + keys.length) % keys.length])
-              },
-            },
-            {
-              bind: "right,l",
-              title: "Next option",
-              group: group(),
-              run: () => {
-                const index = keys.indexOf(store.selected)
-                setStore("selected", keys[(index + 1) % keys.length])
-              },
-            },
+            // No letters: they may belong to a message that somebody types while the question appears.
+            { bind: "left,shift+tab", title: "Previous option", group: group(), run: () => move(-1) },
+            { bind: "right,tab", title: "Next option", group: group(), run: () => move(1) },
           ]
         : []),
       {
         bind: "return",
         title: "Select option",
         group: group(),
-        run: () => props.onSelect(store.selected),
+        run: (_input, event) => {
+          const selected = store.selected
+          guard.enter(() => props.onSelect(selected), event?.repeated)
+        },
       },
       ...(props.escapeKey ? [{ bind: "escape", title: "Reject permission", group: group(), run: dismiss }] : []),
     ],
     bindings: [...(props.escapeKey ? ["app.exit"] : []), ...(props.fullscreen ? ["permission.prompt.fullscreen"] : [])],
   }))
 
-  const hint = createMemo(() => (store.expanded ? "minimize" : "fullscreen"))
   useRenderer()
 
   const content = () => (
@@ -654,6 +695,7 @@ export function SessionQuestion<const T extends Record<string, string>>(props: {
                 }
                 onMouseMove={() => setStore("selected", option)}
                 onMouseUp={() => {
+                  guard.cancel()
                   setStore("selected", option)
                   props.onSelect(option)
                 }}
@@ -667,19 +709,18 @@ export function SessionQuestion<const T extends Record<string, string>>(props: {
             )}
           </For>
         </box>
-        <box flexDirection="row" gap={2} flexShrink={0}>
+        <box flexDirection="row" flexWrap="wrap" columnGap={2} flexShrink={narrow() ? 1 : 0}>
           <Show when={props.fullscreen}>
-            <text fg={theme.text.base}>
+            <text fg={theme.text.base} flexShrink={0}>
               {shortcuts.get("permission.prompt.fullscreen")} <span style={{ fg: theme.text.muted }}>{hint()}</span>
             </text>
           </Show>
-          <Show when={keys.length > 1}>
-            <text fg={theme.text.base}>
-              {"⇆"} <span style={{ fg: theme.text.muted }}>select</span>
-            </text>
-          </Show>
-          <text fg={theme.text.base}>
-            enter <span style={{ fg: theme.text.muted }}>confirm</span>
+          <text fg={theme.text.base} wrapMode="word">
+            {selectHint}
+            <span style={{ fg: theme.text.muted }}>{selectHint ? " select, " : ""}</span>
+            enter<span style={{ fg: theme.text.muted }}>{` confirm${props.escapeKey ? ", " : ""}`}</span>
+            {props.escapeKey ? "esc" : ""}
+            <span style={{ fg: theme.text.muted }}>{props.escapeKey ? ` ${escape()}` : ""}</span>
           </text>
         </box>
       </box>

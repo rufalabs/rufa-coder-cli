@@ -10,6 +10,7 @@ import { RunPermissionBody } from "../../src/mini/footer.permission"
 import { RunFooterSubagentBody } from "../../src/mini/footer.subagent"
 import { createFormBodyState } from "../../src/mini/form.shared"
 import { RUN_THEME_FALLBACK, RUN_THEME_MONO } from "../../src/mini/theme"
+import { ANSWER_QUIET, ANSWER_REPEAT } from "../../src/util/answer-guard"
 import type { FormReply, MiniFormRequest, MiniPermissionRequest, PermissionReply } from "../../src/mini/types"
 import { createTuiResolvedConfig } from "../fixture/tui-runtime"
 
@@ -48,6 +49,13 @@ async function settle(app: Pick<Awaited<ReturnType<typeof testRender>>, "renderO
   await Bun.sleep(0)
   await app.renderOnce()
   await app.renderOnce()
+}
+
+/** An Enter counts only when no other one follows at once. */
+async function pressEnter(app: Pick<Awaited<ReturnType<typeof testRender>>, "renderOnce" | "mockInput">) {
+  app.mockInput.pressEnter()
+  await Bun.sleep(ANSWER_REPEAT + 50)
+  await settle(app)
 }
 
 async function renderForm(request: MiniFormRequest, width = 80, height = 20) {
@@ -215,14 +223,15 @@ test("roomy permission prompts retain their header and padded action bar", async
       (node): node is TextRenderable => node instanceof TextRenderable,
     )
     const title = nodes.find((node) => node.plainText.includes("Permission required"))!
-    const action = nodes.find((node) => node.plainText === "Allow once")!
+    const action = nodes.find((node) => node.plainText === "Reject")!
     expect({ x: title.x, y: title.y }).toEqual({ x: 2, y: 1 })
     expect({ x: action.x, y: action.y }).toEqual({ x: 3, y: 18 })
-    expect(app.captureCharFrame().split("\n")[18]).toContain("⇆ select  enter confirm  esc reject")
+    expect(app.captureCharFrame().split("\n")[18]).toContain("←/→ or tab select, enter confirm, esc reject")
     const scroll = descendants(app.renderer.root).find((node) => node instanceof ScrollBoxRenderable)!
     expect(scroll.x + scroll.width).toBe(109)
-    app.mockInput.pressEnter()
-    await settle(app)
+    await Bun.sleep(ANSWER_QUIET + 50)
+    app.mockInput.pressTab()
+    await pressEnter(app)
     expect(app.captureCharFrame()).toContain("Waiting for permission event…")
   } finally {
     app.renderer.destroy()
@@ -245,10 +254,8 @@ test("roomy rejection keeps the editor and confirmation hints inline", async () 
   )
   try {
     await settle(app)
-    app.mockInput.pressArrow("right")
-    app.mockInput.pressArrow("right")
-    app.mockInput.pressEnter()
-    await settle(app)
+    await Bun.sleep(ANSWER_QUIET + 50)
+    await pressEnter(app)
     const editor = app.renderer.currentFocusedEditor!
     const confirm = descendants(app.renderer.root).find(
       (node) => node instanceof TextRenderable && node.plainText === "enter confirm",
@@ -401,7 +408,8 @@ test.each(["once", "always", "reject"] as const)(
       footer.event({ type: "stream.view", view: { type: "permission", request: permission } })
       await settle(app)
       for (const label of ["Allow once", "Always allow", "Reject"]) expect(app.captureCharFrame()).toContain(label)
-      for (let index = 0; index < ["once", "always", "reject"].indexOf(choice); index++) app.mockInput.pressTab()
+      await Bun.sleep(ANSWER_QUIET + 50)
+      for (let index = 0; index < ["reject", "once", "always"].indexOf(choice); index++) app.mockInput.pressTab()
       await settle(app)
       const label = choice === "once" ? "Allow once" : choice === "always" ? "Always allow" : "Reject"
       const node = descendants(app.renderer.root).find(
@@ -411,13 +419,13 @@ test.each(["once", "always", "reject"] as const)(
         (RUN_THEME_FALLBACK.footer.actionFocusedBg as RGBA).toInts(),
       )
       expect(replies).toEqual([])
-      app.mockInput.pressEnter()
-      await settle(app)
+      await pressEnter(app)
       if (choice !== "once") {
         expect(replies).toEqual([])
         expect(app.captureCharFrame()).toContain(choice === "always" ? "Confirm" : "enter reject")
-        app.mockInput.pressEnter()
-        await settle(app)
+        await Bun.sleep(ANSWER_QUIET + 50)
+        if (choice === "always") app.mockInput.pressTab()
+        await pressEnter(app)
       }
       expect(replies).toEqual([{ sessionID: permission.sessionID, requestID: permission.id, decision: choice }])
     } finally {
@@ -531,11 +539,12 @@ test("long permission paths, diffs and persistent scopes remain keyboard accessi
     )!
     const top = scroll.scrollTop
     expect(top).toBeGreaterThan(0)
+    await Bun.sleep(ANSWER_QUIET + 50)
+    app.mockInput.pressKey("ARROW_RIGHT")
     app.mockInput.pressKey("ARROW_RIGHT")
     await settle(app)
     expect(scroll.scrollTop).toBe(top)
-    app.mockInput.pressEnter()
-    await settle(app)
+    await pressEnter(app)
     const scopes = [app.captureCharFrame()]
     for (let index = 0; index < 12; index++) {
       app.mockInput.pressKey("\x1b[6~")

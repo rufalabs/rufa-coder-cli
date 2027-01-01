@@ -3,11 +3,11 @@
 // Renders inside the footer when the reducer pushes a FooterView of type
 // "permission". Uses a three-stage state machine (permission.shared.ts):
 //
-//   permission → shows the request with Allow once / Always / Reject buttons
+//   permission → shows the request with Reject / Allow once / Always allow buttons
 //   always     → confirmation step before granting permanent access
 //   reject     → text field for the rejection message
 //
-// Keyboard: left/right to select, enter to confirm, esc to reject.
+// Keyboard: left/right or tab to select, enter to confirm, esc to reject. Early and held keys do not count (answer-guard.ts).
 // The diff view (when available) uses the same diff component as scrollback
 // tool snapshots.
 /** @jsxImportSource @opentui/solid */
@@ -15,7 +15,7 @@ import { TextAttributes, measureEditText, type ScrollBoxRenderable, type Textare
 import { useKeyboard, useRenderer } from "@opentui/solid"
 import { Brand } from "@rufa-coder/util/brand"
 import { useTerminalDimensions } from "../util/terminal-dimensions"
-import { For, Match, Show, Switch, createEffect, createMemo, createSignal } from "solid-js"
+import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
 import {
   createPermissionBodyState,
   permissionAlwaysLines,
@@ -30,6 +30,7 @@ import {
   permissionShift,
   type PermissionOption,
 } from "./permission.shared"
+import { createAnswerGuard } from "../util/answer-guard"
 import { ALSO_WAITING, permissionNotes } from "../util/permission"
 import { stringWidth } from "../util/string-width"
 import { toolFiletype } from "./tool"
@@ -173,10 +174,11 @@ export function RunPermissionBody(props: {
   )
   const busy = createMemo(() => state().submitting)
   const controlsWidth = () => opts().reduce((total, option) => total + stringWidth(permissionLabel(option)) + 3, -1)
+  const selectHint = props.mono ? "left/right or tab" : "←/→ or tab"
   const hint = () =>
     compact() && width() < 56
       ? "pgup/pgdn scroll"
-      : `${props.mono ? "left/right" : "⇆"} select  enter confirm  esc ${stage() === "always" ? "cancel" : "reject"}`
+      : `${selectHint} select, enter confirm, esc ${stage() === "always" ? "cancel" : "reject"}`
   const inlineControls = () => controlsWidth() + stringWidth(hint()) + 1 <= width() - (compact() ? 0 : 5)
   const title = createMemo(() => {
     if (stage() === "always") {
@@ -199,9 +201,15 @@ export function RunPermissionBody(props: {
     setState(createPermissionBodyState(props.request))
   })
 
-  const shift = (dir: -1 | 1) => {
-    setState((prev) => permissionShift(prev, dir, opts()))
-  }
+  const guard = createAnswerGuard()
+  onCleanup(guard.cancel)
+  createEffect(() => {
+    stage()
+    props.request.id
+    guard.reset()
+  })
+
+  const shift = (dir: -1 | 1) => guard.move(() => setState((prev) => permissionShift(prev, dir, opts())))
 
   createEffect(() => {
     stage()
@@ -265,7 +273,7 @@ export function RunPermissionBody(props: {
     }
 
     if (cur.submitting) {
-      if (["left", "right", "h", "l", "tab", "return", "escape"].includes(event.name)) {
+      if (["left", "right", "tab", "return", "escape"].includes(event.name)) {
         event.preventDefault()
       }
       return
@@ -277,20 +285,23 @@ export function RunPermissionBody(props: {
       return
     }
 
-    if (event.name === "left" || event.name === "h") {
+    if (event.name === "left") {
       shift(-1)
       event.preventDefault()
       return
     }
 
-    if (event.name === "right" || event.name === "l") {
+    if (event.name === "right") {
       shift(1)
       event.preventDefault()
       return
     }
 
     if (event.name === "return") {
-      run(state().selected)
+      const { requestID, selected } = state()
+      guard.enter(() => {
+        if (requestID === props.request.id) run(selected)
+      }, event.repeated)
       event.preventDefault()
       return
     }
@@ -299,6 +310,7 @@ export function RunPermissionBody(props: {
       return
     }
 
+    guard.cancel()
     setState((prev) => permissionEscape(prev))
     event.preventDefault()
   })
@@ -542,7 +554,10 @@ export function RunPermissionBody(props: {
               (option) => {
                 setState((prev) => permissionHover(prev, option))
               },
-              run,
+              (option) => {
+                guard.cancel()
+                run(option)
+              },
               props.mono ?? false,
             )}
           </box>
@@ -559,9 +574,9 @@ export function RunPermissionBody(props: {
                 when={compact() && width() < 56}
                 fallback={
                   <>
-                    {props.mono ? "left/right" : "⇆"}
-                    <span style={{ fg: props.theme.muted }}>{" select  "}</span>
-                    enter<span style={{ fg: props.theme.muted }}>{" confirm  "}</span>
+                    {selectHint}
+                    <span style={{ fg: props.theme.muted }}>{" select, "}</span>
+                    enter<span style={{ fg: props.theme.muted }}>{" confirm, "}</span>
                     esc<span style={{ fg: props.theme.muted }}> {stage() === "always" ? "cancel" : "reject"}</span>
                   </>
                 }
