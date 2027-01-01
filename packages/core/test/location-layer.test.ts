@@ -544,7 +544,7 @@ describe("LocationServiceMap", () => {
     ),
   )
 
-  it.live("allows the built-in Plan agent to be disabled", () =>
+  it.live("keeps the built-in Plan agent when a project disables it", () =>
     Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
       Effect.flatMap((dir) =>
         Effect.gen(function* () {
@@ -558,7 +558,7 @@ describe("LocationServiceMap", () => {
             const plugins = yield* Plugin.Service
             yield* plugins.awaitActivation
             const agents = yield* Agent.Service
-            expect(yield* agents.get(Agent.ID.make("plan"))).toBeUndefined()
+            expect(yield* agents.get(Agent.ID.make("plan"))).toMatchObject({ mode: "primary" })
           }).pipe(
             Effect.provide(
               LocationServiceMap.Service.get(Location.Ref.make({ directory: AbsolutePath.make(dir.path) })),

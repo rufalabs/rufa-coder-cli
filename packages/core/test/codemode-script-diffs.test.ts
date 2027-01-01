@@ -41,6 +41,7 @@ const editNode = makeLocationNode({
   layer: Layer.effectDiscard(registerToolPlugin(EditTool.Plugin)),
   deps: [
     Tool.node,
+    FileAccess.node,
     FileWrite.node,
     FileMutation.node,
     Environment.node,

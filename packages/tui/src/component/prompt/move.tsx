@@ -45,6 +45,9 @@ export function usePromptMove(input: { projectID: () => string | undefined; sess
       const directory = result.directory
       if (!directory) throw new Error("No worktree directory returned")
 
+      if (result.notices?.length)
+        toast.show({ message: result.notices.join("\n"), variant: "warning", duration: 15_000 })
+
       // Seed the location store before optimistic session creation mounts the
       // destination. A raw read initializes the server location but leaves the
       // optimistic session without its project until the create request echoes.

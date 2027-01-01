@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { existsSync } from "node:fs"
 import { readFile, rename, rm, writeFile } from "node:fs/promises"
 import path from "node:path"
-import { session } from "./undo-session"
+import { picture, session } from "./undo-session"
 
 const write = (file: string, content: string) => ({ name: "write", input: { path: file, content } })
 const refused = (run: Promise<unknown>) =>
@@ -91,20 +91,20 @@ for (const git of [false, true])
     }, 60_000)
 
     test("undo keeps newer binary content, and names a file that is too large for a copy", async () => {
-      await using box = await session(() => [write("image.bin", "agent"), write("large.bin", "agent")], git)
+      await using box = await session(() => [write("image.png", "agent"), write("large.txt", "agent")], git)
       const file = (name: string) => path.join(box.project, name)
       const newer = new Uint8Array([0, 255, 254, 0, 10])
-      await writeFile(file("image.bin"), new Uint8Array([0, 1, 2]))
-      await writeFile(file("large.bin"), new Uint8Array(21 * 1024 * 1024))
+      await writeFile(file("image.png"), picture)
+      await writeFile(file("large.txt"), "x".repeat(21 * 1024 * 1024))
       const message = await box.run("change them")
-      await writeFile(file("image.bin"), newer)
-      expect(await refused(box.undo(message))).toContain("image.bin")
-      expect(new Uint8Array(await readFile(file("image.bin")))).toEqual(newer)
-      await writeFile(file("image.bin"), "agent")
+      await writeFile(file("image.png"), newer)
+      expect(await refused(box.undo(message))).toContain("image.png")
+      expect(new Uint8Array(await readFile(file("image.png")))).toEqual(newer)
+      await writeFile(file("image.png"), "agent")
       const { data } = await box.undo(message)
-      expect(new Uint8Array(await readFile(file("image.bin")))).toEqual(new Uint8Array([0, 1, 2]))
-      expect(await readFile(file("large.bin"), "utf8")).toBe("agent")
-      expect(data.kept.map((name: string) => path.basename(name))).toEqual(["large.bin"])
+      expect(picture.equals(await readFile(file("image.png")))).toBe(true)
+      expect(await readFile(file("large.txt"), "utf8")).toBe("agent")
+      expect(data.kept.map((name: string) => path.basename(name))).toEqual(["large.txt"])
     }, 60_000)
 
     test("undo in one session never takes back what another one did in the same folder", async () => {

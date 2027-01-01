@@ -3,7 +3,9 @@ import type { RufaCoderClient, RufaCoderEvent } from "@rufa-coder/client/effect"
 import { FileDiff } from "@rufa-coder/schema/file-diff"
 import type { Permission } from "@rufa-coder/schema/permission"
 import type { Session } from "@rufa-coder/schema/session"
+import { permissionPresentation } from "@rufa-coder/tui/util/permission"
 import { Patch } from "@rufa-coder/util/patch"
+import { Wildcard } from "@rufa-coder/util/wildcard"
 import { applyPatch, parsePatch, reversePatch, structuredPatch, type StructuredPatch } from "diff"
 import { Effect, Option, Schema } from "effect"
 import { ACPChild } from "./child"
@@ -25,7 +27,11 @@ type PermissionEvent = Extract<RufaCoderEvent, { type: "permission.asked" }>
 type Tool = { readonly id: string; readonly name: string; readonly input: ToolInput }
 type Preview = ReturnType<typeof diff>
 
+/** What "Always allow" covers, by session. It is never saved, so a new session and a restart ask again. */
+export type Allowed = Map<string, { readonly action: string; readonly pattern: string }[]>
+
 type Input = {
+  readonly allowed: Allowed
   readonly client: RufaCoderClient
   readonly connection: ACPConnection.Interface
   readonly event: PermissionEvent
@@ -38,24 +44,34 @@ type Input = {
 
 const options: PermissionOption[] = [
   { optionId: "once", kind: "allow_once", name: "Allow once" },
-  { optionId: "always", kind: "allow_always", name: "Always allow" },
+  { optionId: "always", kind: "allow_always", name: "Always allow in this session" },
   { optionId: "reject", kind: "reject_once", name: "Reject" },
 ]
 
 const decodeFiles = Schema.decodeUnknownOption(Schema.Array(FileDiff.Info))
 
 export const ask = Effect.fnUntraced(function* (input: Input) {
+  const known = input.allowed.get(input.clientSessionID) ?? []
+  const { action, resources, save, message, metadata } = input.event.data
+  // Something about this very request has to be said, so an earlier answer does not settle it.
+  const told = message !== undefined || metadata?.notice !== undefined || metadata?.required === true
+  const covered = (resource: string) =>
+    known.some((item) => item.action === action && Wildcard.match(resource, item.pattern))
+  if (save?.length && !told && resources.every(covered)) return "once" as const
   const toolName = input.tool?.name ?? input.event.data.action
-  const toolInput = input.tool?.input ?? input.event.data.metadata ?? {}
+  const given = input.tool?.input ?? input.event.data.metadata ?? {}
+  // The agent may have changed the directory, so the session's own is not where the command runs.
+  const folder = input.event.data.action === "shell" ? stringValue(input.event.data.metadata?.folder) : undefined
+  const toolInput = folder && !given.cwd && !given.workdir ? { ...given, cwd: folder } : given
   const previews = yield* permissionPreviews(toolName, toolInput, input.event.data.metadata, input.cwd).pipe(
     Effect.orElseSucceed((): Preview[] => []),
   )
   const title = externalTitle(input.event.data.metadata) ?? permissionTitle(toolName, toolInput, previews)
   // A plugin's permission hook can explain why it asks; show that reason above any previews.
   const content = [
-    ...(input.event.data.message
-      ? [{ type: "content" as const, content: { type: "text" as const, text: input.event.data.message } }]
-      : []),
+    ...[message, stringValue(metadata?.notice), reach(input.event.data, toolInput)].flatMap((text) =>
+      text ? [{ type: "content" as const, content: { type: "text" as const, text } }] : [],
+    ),
     ...previews,
   ]
   const toolCall = pendingToolCall({
@@ -74,11 +90,27 @@ export const ask = Effect.fnUntraced(function* (input: Input) {
       ...(content.length > 0 ? { content } : {}),
       ...(input.child ? { _meta: ACPChild.meta(input.child) } : {}),
     },
-    options: input.event.data.save?.length ? options : options.filter((o) => o.kind !== "allow_always"),
+    options: save?.length ? options : options.filter((o) => o.kind !== "allow_always"),
   })
   const selected = result.outcome.outcome === "selected" ? result.outcome.optionId : undefined
-  return selected === "once" || selected === "always" ? selected : "reject"
+  // The server would save an "always" for the whole project and for good, which is more than a session.
+  if (selected === "always" && save?.length)
+    input.allowed.set(input.clientSessionID, [...known, ...save.map((pattern) => ({ action, pattern }))])
+  return selected === "once" || selected === "always" ? ("once" as const) : ("reject" as const)
 })
+
+/**
+ * What the call itself does not show: the whole command and its folder, and the files really reached, which a path
+ * through a link hides.
+ */
+function reach(data: PermissionEvent["data"], toolInput: ToolInput) {
+  if (stringValue(data.metadata?.server) || stringValue(data.metadata?.plugin)) return undefined
+  const shown = permissionPresentation({ ...data, input: toolInput })
+  if (data.action === "shell") return stringValue(data.metadata?.folder) ? shown.lines.join("\n") : undefined
+  if (data.action === "external_directory" || data.action === "protected_edit")
+    return [shown.title, ...shown.lines].join("\n")
+  return data.action === "read" && data.resources.length > 1 ? shown.lines.join("\n") : undefined
+}
 
 export function respond(input: Input, decision: Permission.Reply) {
   return input.client.permission.reply({ sessionID: input.sessionID, requestID: input.event.data.id, decision }).pipe(

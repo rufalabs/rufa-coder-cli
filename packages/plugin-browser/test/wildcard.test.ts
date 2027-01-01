@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { Wildcard } from "../src/wildcard.js"
 
-// The matcher is a copy of core's (`packages/core/src/util/wildcard.ts`). These are the cases core's permission tests
+// The matcher is a copy of core's (`packages/util/src/wildcard.ts`). These are the cases core's permission tests
 // rest on; a change ported from core that moves one of them shows here.
 test.each([
   // `*` is any run of characters, the empty one and line breaks included.

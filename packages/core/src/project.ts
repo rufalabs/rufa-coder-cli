@@ -1,7 +1,6 @@
 export * as Project from "./project.js"
 
-import { Cache, Context, Duration, Effect, Exit, Layer, Option, Schedule, Schema, Scope } from "effect"
-import { ChildProcess, type ChildProcessSpawner } from "effect/process"
+import { Cache, Context, Duration, Effect, Layer, Schedule, Schema, Scope } from "effect"
 import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lt, lte, ne, notLike, sql } from "drizzle-orm"
 import path, { type PlatformPath } from "path"
 import { Brand } from "@rufa-coder/util/brand"
@@ -14,10 +13,11 @@ import { Workspace } from "@rufa-coder/schema/workspace"
 import { Worktree } from "@rufa-coder/schema/worktree"
 import { FSUtil } from "@rufa-coder/util/fs-util"
 import { Git } from "./git.js"
-import { AppProcess, collectStream } from "@rufa-coder/util/process"
+import { AppProcess } from "@rufa-coder/util/process"
 import { makeGlobalNode } from "@rufa-coder/util/effect/app-node"
 import { Global } from "@rufa-coder/util/global"
 import { Hash } from "@rufa-coder/util/hash"
+import { StartCommand } from "./project/start-command.js"
 import { ProjectSchema } from "./project/schema.js"
 import { ProjectTable, upsertProject, visibleProject } from "./project/sql.js"
 import { KV } from "./kv.js"
@@ -60,7 +60,7 @@ export const root = Effect.fn("Project.root")(
   function* (
     fs: { readonly exists: (path: string) => Effect.Effect<boolean, unknown> },
     input: AbsolutePath,
-    markers: readonly string[] = [".git", ".hg"],
+    markers: readonly string[] = [".git"],
     rules: Pick<PlatformPath, "dirname" | "join"> = path,
   ) {
     for (let current: string = input; ; current = rules.dirname(current)) {
@@ -76,11 +76,6 @@ export const root = Effect.fn("Project.root")(
 const uuid = Schema.is(Schema.String.check(Schema.isUUID(4)))
 export const ACTIVATE_INTERVAL = 60_000
 const SWEEP_INTERVAL = Duration.hours(1)
-const REMOTE_GIT_TIMEOUT = Duration.seconds(5)
-const REMOTE_CACHE_TTL = Duration.minutes(5)
-const REMOTE_FAILURE_TTL = Duration.seconds(30)
-const REMOTE_GIT_MAX_BYTES = 64 * 1024
-const utf8 = new TextDecoder()
 
 const CASE_INSENSITIVE_HOSTS = new Set([
   "github.com",
@@ -184,13 +179,14 @@ function fromRow(row: typeof ProjectTable.$inferSelect): Info {
           color: row.icon_color ?? undefined,
         }
       : undefined
+  const start = StartCommand.shown(row.commands, row.worktree)
   return {
     id: row.id,
     canonical: row.worktree,
     vcs: row.vcs ?? undefined,
     name: row.name ?? undefined,
     icon,
-    commands: row.commands ?? undefined,
+    commands: start ? { start } : undefined,
     time: {
       created: row.time_created,
       updated: row.time_updated,
@@ -207,13 +203,11 @@ const layer = Layer.effect(
     const now = yield* Now
     const fs = yield* FSUtil.Service
     const git = yield* Git.Service
-    const proc = yield* AppProcess.Service
     const bus = yield* Bus.Service
     const db = (yield* Database.Service).db
     const scope = yield* Scope.Scope
     const host = yield* EnvironmentHost.Service
     const hostLocal = host.available
-    const connector = yield* WorkspaceConnector.Service
     const global = yield* Global.Service
     const scratchRoot = path.join(yield* fs.resolve(global.data), "scratch")
 
@@ -431,7 +425,7 @@ const layer = Layer.effect(
               if (candidate.id === item.projectID) return false
               if (!FSUtil.contains(directory, candidate.directory)) return false
               const found = yield* fs
-                .up({ targets: [".git", ".hg"], start: candidate.directory, stop: directory, mode: "first" })
+                .up({ targets: [".git"], start: candidate.directory, stop: directory, mode: "first" })
                 .pipe(Effect.orElseSucceed(() => []))
               if (!found[0]) return false
               return (yield* fs.resolve(path.dirname(found[0]))) === directory
@@ -503,6 +497,16 @@ const layer = Layer.effect(
     })
 
     const update = Effect.fn("Project.update")(function* (input: UpdateInput) {
+      const start = input.commands?.start
+      const before =
+        start === undefined
+          ? undefined
+          : yield* db
+              .select()
+              .from(ProjectTable)
+              .where(and(visibleProject, eq(ProjectTable.id, input.projectID)))
+              .get()
+              .pipe(Effect.orDie)
       const row = yield* db
         .update(ProjectTable)
         .set({
@@ -511,11 +515,9 @@ const layer = Layer.effect(
           icon_url_override: input.icon?.override === undefined ? undefined : input.icon.override || null,
           icon_color: input.icon?.color === undefined ? undefined : input.icon.color || null,
           commands:
-            input.commands?.start === undefined
+            start === undefined || !before
               ? undefined
-              : input.commands.start
-                ? { start: input.commands.start }
-                : null,
+              : StartCommand.save(before.commands, input.canonical ?? before.worktree, start),
           time_updated: Date.now(),
         })
         .where(and(visibleProject, eq(ProjectTable.id, input.projectID)))
@@ -614,113 +616,6 @@ const layer = Layer.effect(
       lookup: (key: string) => gitDiscover(AbsolutePath.make(key.slice(0, key.indexOf("\u0000")))),
     })
 
-    const runRemoteGit = Effect.fnUntraced(function* (
-      spawner: ChildProcessSpawner.ChildProcessSpawner["Service"],
-      cwd: string,
-      args: readonly string[],
-    ) {
-      return yield* Effect.scoped(
-        Effect.gen(function* () {
-          const command = ChildProcess.make("git", args, {
-            cwd,
-            stdin: "ignore",
-            env: { GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" },
-            extendEnv: true,
-          })
-          const handle = yield* spawner.spawn(command)
-          const [stdout, , exitCode] = yield* Effect.all(
-            [
-              collectStream(handle.stdout, REMOTE_GIT_MAX_BYTES),
-              collectStream(handle.stderr, REMOTE_GIT_MAX_BYTES),
-              handle.exitCode,
-            ],
-            { concurrency: "unbounded" },
-          )
-          if (stdout.truncated) return undefined
-          return { exitCode: Number(exitCode), text: utf8.decode(stdout.buffer).trim() }
-        }),
-      )
-    })
-
-    type RemoteDiscovery =
-      | { readonly status: "ok"; readonly resolved: Resolved | undefined }
-      | { readonly status: "cold"; readonly resolved: undefined }
-      | { readonly status: "failed"; readonly resolved: undefined }
-
-    const remoteDiscover = Effect.fnUntraced(function* (workspaceID: Workspace.ID, input: AbsolutePath) {
-      // Never wake or provision a cold workspace just to inspect Git metadata.
-      if (!(yield* connector.connected(workspaceID)))
-        return { status: "cold", resolved: undefined } satisfies RemoteDiscovery
-      let failed = false
-      const probe = Effect.gen(function* () {
-        const driver = yield* connector.connect(workspaceID)
-        const run = (cwd: string, args: readonly string[]) =>
-          runRemoteGit(driver.spawner, cwd, args).pipe(
-            Effect.orElseSucceed(() => {
-              failed = true
-              return undefined
-            }),
-          )
-        const top = yield* run(input, ["rev-parse", "--show-toplevel"])
-        if (!top) return undefined
-        if (top.exitCode !== 0 || !top.text) {
-          // Exit 128 is git's clean "not a git repository" signal; any other failure uses the short failure TTL.
-          if (top.exitCode !== 128) failed = true
-          return undefined
-        }
-        const root = top.text.split(/\r?\n/)[0]?.trim()
-        if (!root) return undefined
-        const directory = AbsolutePath.make(root)
-        const origin = yield* run(directory, ["remote", "get-url", "origin"])
-        if (origin && origin.exitCode !== 0 && origin.exitCode !== 2) failed = true
-        const originID = origin?.exitCode === 0 && origin.text ? remoteID(origin.text) : undefined
-        const rootID = originID
-          ? undefined
-          : yield* run(directory, ["rev-list", "--max-parents=0", "HEAD"]).pipe(
-              Effect.map((roots) => {
-                if (!roots) return undefined
-                if (roots.exitCode !== 0) {
-                  // Exit 128 on an unborn repo has no commits yet; other failures use the short failure TTL.
-                  if (roots.exitCode !== 128) failed = true
-                  return undefined
-                }
-                const commit = roots.text
-                  .split(/\r?\n/)
-                  .map((item) => item.trim())
-                  .filter(Boolean)
-                  .toSorted()[0]
-                return commit ? ID.make(commit) : undefined
-              }),
-            )
-        return {
-          id: originID ?? rootID ?? directoryID(directory),
-          directory,
-          canonical: directory,
-          vcs: undefined,
-        } satisfies Resolved
-      })
-      const timed = yield* probe.pipe(Effect.timeoutOption(REMOTE_GIT_TIMEOUT))
-      if (Option.isNone(timed)) return { status: "failed", resolved: undefined } satisfies RemoteDiscovery
-      if (failed) return { status: "failed", resolved: undefined } satisfies RemoteDiscovery
-      return { status: "ok", resolved: timed.value } satisfies RemoteDiscovery
-    })
-
-    const remoteCache = yield* Cache.makeWith<string, RemoteDiscovery>(
-      (key) => {
-        const split = key.indexOf("\u0000")
-        return remoteDiscover(Workspace.ID.make(key.slice(0, split)), AbsolutePath.make(key.slice(split + 1)))
-      },
-      {
-        capacity: 512,
-        timeToLive: (exit) => {
-          if (!Exit.isSuccess(exit)) return Duration.zero
-          if (exit.value.status === "cold") return Duration.zero
-          if (exit.value.status === "failed") return REMOTE_FAILURE_TTL
-          return REMOTE_CACHE_TTL
-        },
-      },
-    )
-
     const rememberedRemote = Effect.fnUntraced(function* (workspaceID: Workspace.ID, input: AbsolutePath) {
       const dirID = directoryID(input)
       const row = yield* db
@@ -753,47 +648,8 @@ const layer = Layer.effect(
     })
 
     const remoteResolve = Effect.fnUntraced(function* (workspaceID: Workspace.ID, input: AbsolutePath) {
-      // Never wake or provision a cold workspace just to inspect Git metadata.
-      if (!(yield* connector.connected(workspaceID))) return yield* rememberedRemote(workspaceID, input)
-      const key = `${workspaceID}\u0000${input}`
-      const discovered = yield* Cache.get(remoteCache, key)
-      if (discovered.status === "cold") return yield* rememberedRemote(workspaceID, input)
-      return discovered.resolved
-    })
-
-    // Mercurial identity uses the cached ID or the first root changeset; remote-derived
-    // identity (the git `remote()` path) is a follow-up.
-    const hgRoot = Effect.fnUntraced(function* (worktree: AbsolutePath) {
-      const result = yield* proc
-        .run(
-          ChildProcess.make("hg", ["log", "-r", "roots(all())", "-T", "{node}\n"], {
-            cwd: worktree,
-            env: { HGPLAIN: "1" },
-            extendEnv: true,
-            stdin: "ignore",
-          }),
-        )
-        .pipe(Effect.orElseSucceed(() => undefined))
-      if (!result || result.exitCode !== 0) return undefined
-      const node = result.stdout
-        .toString("utf8")
-        .split("\n")
-        .map((item) => item.trim())
-        .filter(Boolean)
-        .toSorted()[0]
-      return node ? ID.make(node) : undefined
-    })
-
-    const hgDiscover = Effect.fnUntraced(function* (dotHg: AbsolutePath) {
-      const worktree = AbsolutePath.make(path.dirname(dotHg))
-      const previous = yield* cached(dotHg)
-      const id = previous ?? (yield* hgRoot(worktree))
-      return {
-        previous,
-        id: id ?? directoryID(worktree),
-        directory: worktree,
-        vcs: { type: "hg" as const, store: dotHg },
-      }
+      // Git is not started on another computer: its settings there could name a program.
+      return yield* rememberedRemote(workspaceID, input)
     })
 
     const resolve = Effect.fn("Project.resolve")(function* (input: AbsolutePath, options?: ResolveOptions) {
@@ -823,11 +679,11 @@ const layer = Layer.effect(
         if (options?.persist !== false) yield* upsertProject(db, project).pipe(Effect.orDie)
         return project
       }
-      const native = yield* fs.up({ targets: [".git", ".hg"], start: directory, mode: "first" }).pipe(
+      const native = yield* fs.up({ targets: [".git"], start: directory, mode: "first" }).pipe(
         Effect.map((matches) => matches[0]),
         Effect.orElseSucceed(() => undefined),
       )
-      if (native && path.basename(native) === ".git") {
+      if (native) {
         const dotGit = AbsolutePath.make(native)
         const fingerprint = yield* git.repo.fingerprint(dotGit)
         const key = `${dotGit}\u0000${fingerprint}`
@@ -837,14 +693,6 @@ const layer = Layer.effect(
             )
           : yield* gitDiscover(dotGit)
         if (discovered.resolved) return yield* save(discovered.resolved, discovered.legacy)
-      }
-
-      const hg = native && path.basename(native) === ".hg" ? yield* hgDiscover(AbsolutePath.make(native)) : undefined
-      if (hg) {
-        return yield* save({
-          ...hg,
-          canonical: hg.directory,
-        })
       }
 
       return yield* save({

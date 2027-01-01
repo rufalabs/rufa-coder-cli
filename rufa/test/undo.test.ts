@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { existsSync, readdirSync, statSync } from "node:fs"
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import path from "node:path"
-import { session } from "./undo-session"
+import { picture, session } from "./undo-session"
 
 for (const git of [false, true])
   describe(git ? "in a git repository" : "in a folder without git", () => {
@@ -14,7 +14,7 @@ for (const git of [false, true])
           { name: "write", input: { path: ".env", content: "KEY=lost again" } },
           { name: "write", input: { path: "src/new.txt", content: "new" } },
           { name: "edit", input: { path: path.join(home, "outside.txt"), oldString: "before", newString: "after" } },
-          { name: "write", input: { path: path.join(project, "data.sqlite"), content: "broken" } },
+          { name: "write", input: { path: path.join(project, "picture.png"), content: "broken" } },
         ],
         git,
       )
@@ -23,14 +23,13 @@ for (const git of [false, true])
         env: path.join(box.project, ".env"),
         created: path.join(box.project, "src/new.txt"),
         outside: path.join(box.home, "outside.txt"),
-        database: path.join(box.project, "data.sqlite"),
+        picture: path.join(box.project, "picture.png"),
       }
-      const binary = new Uint8Array([0, 255, 1, 254, 10, 13])
       await Promise.all([
         writeFile(files.notes, "original"),
         writeFile(files.env, "KEY=secret", { mode: 0o600 }),
         writeFile(files.outside, "before"),
-        writeFile(files.database, binary),
+        writeFile(files.picture, picture),
       ])
       const read = async () =>
         Object.fromEntries(
@@ -49,7 +48,7 @@ for (const git of [false, true])
         env: "KEY=lost again",
         created: "new",
         outside: "after",
-        database: "broken",
+        picture: "broken",
       })
       await box.undo(message)
       expect(await read()).toEqual(before)

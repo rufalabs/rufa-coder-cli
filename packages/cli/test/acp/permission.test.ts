@@ -27,7 +27,7 @@ import {
 const allowOnce = () => ({ outcome: { outcome: "selected", optionId: "once" } }) as const
 
 describe("acp permissions over the wire", () => {
-  test("forwards allow-once and allow-always selections to the server", async () => {
+  test("forwards the selections to the server, where nothing is saved for the project", async () => {
     const selections: Record<string, () => RequestPermissionResponse> = {
       call_once: allowOnce,
       call_always: () => ({ outcome: { outcome: "selected", optionId: "always" } }),
@@ -79,7 +79,7 @@ describe("acp permissions over the wire", () => {
       },
       options: [
         { optionId: "once", kind: "allow_once", name: "Allow once" },
-        { optionId: "always", kind: "allow_always", name: "Always allow" },
+        { optionId: "always", kind: "allow_always", name: "Always allow in this session" },
         { optionId: "reject", kind: "reject_once", name: "Reject" },
       ],
     })
@@ -96,7 +96,7 @@ describe("acp permissions over the wire", () => {
     })
     expect(decisions(acp)).toEqual([
       ["perm_once", "once"],
-      ["perm_always", "always"],
+      ["perm_always", "once"],
       ["perm_selected_reject", "reject"],
       ["perm_cancelled", "reject"],
       ["perm_failed", "reject"],
@@ -115,6 +115,96 @@ describe("acp permissions over the wire", () => {
       { optionId: "once", kind: "allow_once", name: "Allow once" },
       { optionId: "reject", kind: "reject_once", name: "Reject" },
     ])
+  })
+
+  test("shows the whole command with its folder, and where a path really leads", async () => {
+    const source = (id: string) => ({ type: "tool" as const, messageID: "msg_allow", id })
+    await using acp = await startSession({
+      onPrompt: ({ sessionID, id }) =>
+        turn(
+          sessionID,
+          id,
+          toolStarted(sessionID, "call_shell", "shell"),
+          toolCalled(sessionID, "call_shell", { command: "rm -rf old" }),
+          toolStarted(sessionID, "call_out", "read"),
+          toolCalled(sessionID, "call_out", { path: "notes.txt" }),
+          toolStarted(sessionID, "call_env", "read"),
+          toolCalled(sessionID, "call_env", { path: "settings.txt" }),
+          permissionAsked(sessionID, "perm_shell", {
+            action: "shell",
+            resources: ["rm -rf old"],
+            metadata: { command: "export A=1\nrm -rf old", folder: "/workspace/deep" },
+            source: source("call_shell"),
+          }),
+          permissionAsked(sessionID, "perm_out", {
+            action: "external_directory",
+            resources: ["/other/*"],
+            metadata: { paths: ["/other/notes.txt"] },
+            source: source("call_out"),
+          }),
+          permissionAsked(sessionID, "perm_env", {
+            action: "read",
+            resources: ["settings.txt", ".env"],
+            source: source("call_env"),
+          }),
+        ),
+      permission: () => ({ outcome: { outcome: "selected", optionId: "always" } }),
+    })
+    await acp.prompt(acp.sessionId, "hello")
+
+    expect(
+      acp.permissions.map((request) =>
+        request.toolCall.content?.map((item) =>
+          item.type === "content" && item.content.type === "text" ? item.content.text : item,
+        ),
+      ),
+    ).toEqual([
+      ["In /workspace/deep:\n$ export A=1\nrm -rf old"],
+      ["Access external directory /other\n- /other/notes.txt"],
+      ["Path: settings.txt\nThis is a link to: .env"],
+    ])
+    expect(acp.permissions[0]?.toolCall.rawInput).toEqual({ command: "rm -rf old", cwd: "/workspace/deep" })
+    for (const request of acp.permissions)
+      expect(request.options.map((option) => option.kind)).toEqual(["allow_once", "reject_once"])
+  })
+
+  test("keeps an always to its action and its session, and still says what has to be said", async () => {
+    const edit = (id: string, more: object = {}) => ({
+      id,
+      action: "edit",
+      resources: [`${id}.ts`],
+      save: ["*"],
+      ...more,
+    })
+    await using acp = await startSession({
+      onPrompt: ({ sessionID, id }) =>
+        turn(
+          sessionID,
+          id,
+          ...[
+            edit("first"),
+            edit("second"),
+            edit("changed", { metadata: { notice: "The file changed." } }),
+            edit("hooked", { message: "Flagged by policy" }),
+            edit("required", { metadata: { required: true } }),
+            edit("unsaved", { save: undefined }),
+            edit("site", { action: "webfetch", resources: ["example.com"], save: ["example.com"] }),
+            edit("other_site", { action: "webfetch", resources: ["example.org"], save: ["example.org"] }),
+            edit("same_site", { action: "webfetch", resources: ["example.com"], save: ["example.com"] }),
+          ].map(({ id, ...rest }) => permissionAsked(sessionID, `perm_${id}`, rest)),
+        ),
+      permission: () => ({ outcome: { outcome: "selected", optionId: "always" } }),
+    })
+    const asked = () => acp.permissions.splice(0).map((request) => request.toolCall.toolCallId)
+    await acp.prompt(acp.sessionId, "hello")
+    expect(asked()).toEqual(
+      ["first", "changed", "hooked", "required", "unsaved", "site", "other_site"].map((id) => `perm_${id}`),
+    )
+    expect(new Set(decisions(acp).map(([, decision]) => decision))).toEqual(new Set(["once"]))
+
+    const next = await acp.newSession("/workspace")
+    await acp.prompt(next.sessionId, "hello")
+    expect(asked()).toContain("perm_first")
   })
 
   test("shows the reason a permission hook gives for asking", async () => {

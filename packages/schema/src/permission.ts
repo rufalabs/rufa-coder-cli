@@ -61,9 +61,9 @@ export const Rule = Schema.Struct({
   action: Schema.String,
   resource: Schema.String,
   effect: Effect,
-  source: Schema.Literals(["default", "project"]).pipe(optional).annotate({
+  source: Schema.Literals(["default", "project", "project-agent"]).pipe(optional).annotate({
     description:
-      "Set by Rufa Coder on rules the user did not write: its own defaults, and those of a project. They cannot allow tools of MCP servers and plugins.",
+      "Set by Rufa Coder on rules the user did not write: its own defaults, those of a project, and those of a project's agents and modes. They cannot allow tools of MCP servers and plugins.",
   }),
 }).annotate({ identifier: "Permission.Rule" })
 

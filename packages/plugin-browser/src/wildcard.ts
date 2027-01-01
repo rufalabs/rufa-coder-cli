@@ -2,7 +2,7 @@ export * as Wildcard from "./wildcard.js"
 
 /**
  * Whether `input` matches a permission pattern, as core matches the rules of a permission check. This is a private
- * copy of `match` in `packages/core/src/util/wildcard.ts`: this package cannot import core, and the rule it picks for
+ * copy of `match` in `packages/util/src/wildcard.ts`: this package cannot import core, and the rule it picks for
  * a browser call must be the rule core would pick. Port a change to that file here; `test/wildcard.test.ts` pins
  * the cases.
  *

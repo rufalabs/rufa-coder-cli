@@ -159,14 +159,14 @@ describe("FileAccess.authorizeRead", () => {
       const internal = yield* access.resolve({ path: "README.md" })
       const metadata = { filepath: first.absolute, parentDir: path.dirname(first.absolute) }
 
-      yield* access.authorizeExternal([first, internal, second, third, first], invocation, metadata)
+      yield* access.authorizeExternal([first, internal, second, third, first], invocation, { metadata })
 
       expect(requests).toEqual([
         {
           action: "external_directory",
           resources: [slash(path.join(git, "nested", "*")), slash(path.join(hg, "nested", "*"))],
-          save: [slash(path.join(git, "*")), slash(path.join(hg, "*"))],
-          metadata,
+          save: [slash(path.join(git, "*")), slash(path.join(hg, "nested", "*"))],
+          metadata: { paths: [first.absolute, second.absolute, third.absolute], ...metadata },
           sessionID: invocation.sessionID,
           agent: invocation.agent,
           source: { type: "tool", messageID: invocation.messageID, id: invocation.id },
@@ -178,7 +178,7 @@ describe("FileAccess.authorizeRead", () => {
       yield* access.authorizeExternal([second], invocation)
       expect(requests).toHaveLength(2)
       expect(requests[1].resources).toEqual([slash(path.join(git, "nested", "*"))])
-      expect(Object.hasOwn(requests[1], "metadata")).toBe(false)
+      expect(requests[1].metadata).toEqual({ paths: [second.absolute] })
     }).pipe(provide(requests))
   })
 })

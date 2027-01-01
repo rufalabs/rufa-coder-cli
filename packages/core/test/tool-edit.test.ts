@@ -30,6 +30,7 @@ const editToolNode = makeLocationNode({
   layer: Layer.effectDiscard(registerToolPlugin(EditTool.Plugin)),
   deps: [
     Tool.node,
+    FileAccess.node,
     FileWrite.node,
     FileMutation.node,
     Environment.node,
@@ -267,8 +268,12 @@ describe("EditTool", () => {
           Effect.andThen((result) =>
             Effect.sync(() => {
               expect(result.status).toBe("completed")
-              expect(edit.assertions.map((input) => input.action)).toEqual(["protected_edit", "edit"])
-              expect(edit.assertions[1]?.resources).toEqual(["link.txt"])
+              expect(edit.assertions.map((input) => input.action)).toEqual([
+                "external_directory",
+                "protected_edit",
+                "edit",
+              ])
+              expect(edit.assertions[2]?.resources).toEqual(["link.txt"])
             }),
           ),
           Effect.andThen(Effect.promise(() => fs.readFile(target, "utf8"))),
@@ -1009,7 +1014,7 @@ describe("EditTool", () => {
     }),
   )
 
-  it.live("applies the edit when content changes after matching", () =>
+  it.live("keeps what somebody saves after matching, and writes nothing when oldString is gone", () =>
     withTempDir((tmp) => {
       const edit = makeEditFixture()
       const target = path.join(tmp.path, "concurrent.txt")
@@ -1022,9 +1027,12 @@ describe("EditTool", () => {
         ),
         Effect.andThen((result) =>
           Effect.gen(function* () {
-            expect(result).toMatchObject({ status: "completed", output: "Edited concurrent.txt (1 replacement)" })
-            expect(yield* Effect.promise(() => fs.readFile(target, "utf8"))).toBe("after\n")
-            expect(edit.writes).toEqual([target])
+            expect(result).toMatchObject({
+              status: "error",
+              error: { message: expect.stringContaining("nothing was written. Could not find oldString") },
+            })
+            expect(yield* Effect.promise(() => fs.readFile(target, "utf8"))).toBe("newer\n")
+            expect(edit.writes).toEqual([])
           }),
         ),
       )

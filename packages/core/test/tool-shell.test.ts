@@ -470,36 +470,48 @@ const runPermissionCommand = (
     return { exit, requests }
   }).pipe(Effect.scoped, Effect.timeout(Duration.seconds(15)))
 
+/** Commands the user allows in their own settings, the only lasting way to let one run without a question. */
+const allowCommands = (...resources: readonly string[]) =>
+  Effect.gen(function* () {
+    const agents = yield* Agent.Service
+    yield* agents.transform((editor) =>
+      editor.update(toolIdentity.agent, (agent) => {
+        agent.permissions = resources.map((resource) => ({ action: "shell", resource, effect: "allow" as const }))
+      }),
+    )
+  })
+
 describe("ShellTool scanner permissions", () => {
   const test = isWindows || !Bun.which("sh") ? permissionIt.live.skip : permissionIt.live
 
-  test("declarations reuse approvals while substitutions retain reject/once/always behavior", () =>
+  test("declarations follow the rules of the user while substitutions ask every time", () =>
     withScanner((registry, fixture) =>
       Effect.gen(function* () {
         const saved = yield* PermissionSaved.Service
-        const location = yield* Location.Service
-        yield* saved.add({ projectID: location.project.id, action: "shell", resources: ["printf *"] })
         const marker = path.join(fixture.active, "marker")
-        const approved = yield* runPermissionCommand(
-          registry,
-          "export SCAN_TEST=hello; unset SCAN_TEST; printf hello > marker",
-          marker,
-          [],
-        )
+        const declared = "export SCAN_TEST=hello; unset SCAN_TEST; printf hello > marker"
+        // A rule for the program does not cover what is in front of it.
+        yield* allowCommands("printf *")
+        const partly = yield* runPermissionCommand(registry, declared, marker, ["reject"])
+        expect(partly.requests).toMatchObject([
+          { resources: ["export SCAN_TEST=hello", "unset SCAN_TEST", "printf hello > marker"] },
+        ])
+        expect(yield* Effect.promise(() => Bun.file(marker).exists())).toBe(false)
+        yield* allowCommands("printf *", "export SCAN_TEST=*", "unset *")
+        const approved = yield* runPermissionCommand(registry, declared, marker, [])
         expect(approved.requests).toEqual([])
         expect(approved.exit).toMatchObject({
           _tag: "Success",
           value: { status: "completed", metadata: { exit: 0 } },
         })
         expect(yield* Effect.promise(() => Bun.file(marker).text())).toBe("hello")
-        expect((yield* saved.list()).map((item) => item.resource)).toEqual(["printf *"])
 
-        yield* Effect.forEach(yield* saved.list(), (item) => saved.remove(item.id))
+        yield* allowCommands()
         const command = 'export SCAN_TEST=$(printf hello); printf %s "$SCAN_TEST" > marker'
         const prompts: Permission.Request[] = []
-        for (const reply of ["reject", "once", "always", undefined] as const) {
+        for (const reply of ["reject", "once", "always", "once"] as const) {
           yield* Effect.promise(() => fs.rm(marker, { force: true }))
-          const result = yield* runPermissionCommand(registry, command, marker, reply ? [reply] : [])
+          const result = yield* runPermissionCommand(registry, command, marker, [reply])
           prompts.push(...result.requests)
           if (reply === "reject") {
             expect(Exit.isFailure(result.exit)).toBe(true)
@@ -517,17 +529,17 @@ describe("ShellTool scanner permissions", () => {
             value: { status: "completed", metadata: { exit: 0 } },
           })
           expect(yield* Effect.promise(() => Bun.file(marker).text())).toBe("hello")
-          if (reply === "once") expect(yield* saved.list()).toEqual([])
+          expect(yield* saved.list()).toEqual([])
         }
-        expect(prompts).toHaveLength(3)
+        expect(prompts).toHaveLength(4)
         for (const request of prompts) {
           expect(request).toMatchObject({
             action: "shell",
-            resources: ["printf hello", 'printf %s "$SCAN_TEST" > marker'],
-            save: ["printf *", "printf *"],
+            resources: ["export SCAN_TEST=$", "printf hello", 'printf %s "$SCAN_TEST" > marker'],
+            metadata: { command, folder: fixture.active },
           })
+          expect(request.save).toBeUndefined()
         }
-        expect((yield* saved.list()).map((item) => item.resource)).toEqual(["printf *"])
 
         const agents = yield* Agent.Service
         yield* agents.transform((editor) =>
@@ -638,24 +650,22 @@ describe("ShellTool scanner permissions", () => {
   test("pipeline redirect keeps the redirect target visible to exact approval and denial", () =>
     withScanner((registry, fixture) =>
       Effect.gen(function* () {
-        const saved = yield* PermissionSaved.Service
-        const location = yield* Location.Service
-        yield* saved.add({ projectID: location.project.id, action: "shell", resources: ["printf hello", "cat"] })
+        yield* allowCommands("printf hello", "cat")
         const marker = path.join(fixture.active, "marker")
         const command = "printf hello | cat > marker"
         const unapprovedRedirect = yield* runPermissionCommand(registry, command, marker, ["reject"])
         expect(unapprovedRedirect.requests).toMatchObject([
-          { action: "shell", resources: ["printf hello", "cat > marker"], save: ["printf *", "cat *"] },
+          { action: "shell", resources: ["printf hello", "cat > marker"], metadata: { command } },
         ])
         expect(yield* Effect.promise(() => Bun.file(marker).exists())).toBe(false)
 
-        yield* saved.add({ projectID: location.project.id, action: "shell", resources: ["cat > marker"] })
+        yield* allowCommands("printf hello", "cat", "cat > marker")
         const exact = yield* runPermissionCommand(registry, command, marker, [])
         expect(exact.requests).toEqual([])
         expect(exact.exit).toMatchObject({ _tag: "Success", value: { status: "completed", metadata: { exit: 0 } } })
         expect(yield* Effect.promise(() => Bun.file(marker).text())).toBe("hello")
 
-        yield* saved.add({ projectID: location.project.id, action: "shell", resources: ["printf *", "cat *"] })
+        yield* allowCommands("printf *", "cat *")
         yield* Effect.promise(() => fs.rm(marker))
         const broad = yield* runPermissionCommand(registry, command, marker, [])
         expect(broad.requests).toEqual([])
@@ -824,14 +834,15 @@ describe("ShellTool conditional process substitution", () => {
       withScanner(
         (registry, directory) =>
           Effect.gen(function* () {
-            const saved = yield* PermissionSaved.Service
-            const location = yield* Location.Service
-            yield* saved.add({ projectID: location.project.id, action: "shell", resources: ["wait *"] })
             const marker = path.join(directory.active, "marker")
             const command = '[[ -n <(printf reached > marker) ]]; wait "$!"'
             const result = yield* runPermissionCommand(registry, command, marker, [reply])
             expect(result.requests).toMatchObject([
-              { action: "shell", resources: ["printf reached > marker", 'wait "$!"'], save: ["printf *", "wait *"] },
+              {
+                action: "shell",
+                resources: ["[[ -n <", "]]", "printf reached > marker", 'wait "$!"'],
+                save: undefined,
+              },
             ])
             if (reply === "reject") {
               expect(Exit.isFailure(result.exit)).toBe(true)
@@ -844,9 +855,10 @@ describe("ShellTool conditional process substitution", () => {
             })
             expect(yield* Effect.promise(() => Bun.file(marker).text())).toBe("reached")
             yield* Effect.promise(() => fs.unlink(marker))
-            const repeat = yield* runPermissionCommand(registry, command, marker, reply === "always" ? [] : ["reject"])
-            expect(repeat.requests).toHaveLength(reply === "always" ? 0 : 1)
-            expect(yield* Effect.promise(() => Bun.file(marker).exists())).toBe(reply === "always")
+            // Also after "always" the same command asks again.
+            const repeat = yield* runPermissionCommand(registry, command, marker, ["reject"])
+            expect(repeat.requests).toHaveLength(1)
+            expect(yield* Effect.promise(() => Bun.file(marker).exists())).toBe(false)
           }),
         "bash",
       ),
@@ -854,19 +866,21 @@ describe("ShellTool conditional process substitution", () => {
   }
 })
 
-describe("ShellTool compound syntax approval compatibility", () => {
+describe("ShellTool compound syntax rules", () => {
   for (const fixture of [
     {
       shell: "zsh",
       command: 'for value ($(printf a)) do printf %s "$value"; done',
       output: "a",
-      saved: ["printf *"],
+      allowed: ["printf *"],
+      asks: true,
     },
     {
       shell: "bash",
       command: 'printf %s "$(probe() case value in (value) printf hello;; esac; probe)"',
       output: "hello",
-      saved: ["printf *", "probe *"],
+      allowed: ["printf *", "probe *"],
+      asks: false,
     },
   ]) {
     const test = isWindows || !Bun.which(fixture.shell) ? permissionIt.live.skip : permissionIt.live
@@ -874,16 +888,15 @@ describe("ShellTool compound syntax approval compatibility", () => {
       withScanner(
         (registry, directory) =>
           Effect.gen(function* () {
-            const saved = yield* PermissionSaved.Service
-            const location = yield* Location.Service
-            yield* saved.add({ projectID: location.project.id, action: "shell", resources: fixture.saved })
+            yield* allowCommands(...fixture.allowed)
             const result = yield* runPermissionCommand(
               registry,
               fixture.command,
               path.join(directory.active, "marker"),
-              [],
+              fixture.asks ? ["once"] : [],
             )
-            expect(result.requests).toEqual([])
+            // What starts no program, such as a loop variable, is not covered by the rules for the programs.
+            expect(result.requests).toHaveLength(fixture.asks ? 1 : 0)
             expect(result.exit).toMatchObject({
               _tag: "Success",
               value: {
@@ -906,35 +919,36 @@ describe("ShellTool ordinary shell syntax", () => {
         name: "heredoc substitution",
         command: "cat <<EOF\n$(printf hello)\nEOF",
         output: "hello\n",
-        saved: ["cat *", "printf *"],
+        allowed: ["cat *", "printf *"],
+        asks: false,
       },
       {
         name: "function and case",
         command: 'greet() { case "$1" in a) printf hello;; *) printf other;; esac; }; greet a',
         output: "hello",
-        saved: ["greet *", "printf *"],
+        allowed: ["greet *", "printf *"],
+        asks: true,
       },
       {
         name: "arithmetic statement",
         command: 'count=1; ((count += 1)); printf %s "$count"',
         output: "2",
-        saved: ["((count += 1)) *", "printf *"],
+        allowed: ["((count += 1)) *", "printf *"],
+        asks: true,
       },
     ]) {
-      test(`${shell}: ${fixture.name} reuses existing approvals`, () =>
+      test(`${shell}: ${fixture.name} follows the rules of the user`, () =>
         withScanner(
           (registry, directory) =>
             Effect.gen(function* () {
-              const saved = yield* PermissionSaved.Service
-              const location = yield* Location.Service
-              yield* saved.add({ projectID: location.project.id, action: "shell", resources: fixture.saved })
+              yield* allowCommands(...fixture.allowed)
               const result = yield* runPermissionCommand(
                 registry,
                 fixture.command,
                 path.join(directory.active, "marker"),
-                [],
+                fixture.asks ? ["once"] : [],
               )
-              expect(result.requests).toEqual([])
+              expect(result.requests).toHaveLength(fixture.asks ? 1 : 0)
               expect(result.exit).toMatchObject({
                 _tag: "Success",
                 value: {
@@ -985,17 +999,11 @@ describe("ShellTool ordinary shell syntax", () => {
     "function Show-Value { Write-Output hello }; Show-Value",
     "Write-Output @'\nhello\n'@",
   ]) {
-    test(`PowerShell: ordinary syntax reuses approvals: ${command}`, () =>
+    test(`PowerShell: ordinary syntax follows the rules of the user: ${command}`, () =>
       withScanner(
         (registry, directory) =>
           Effect.gen(function* () {
-            const saved = yield* PermissionSaved.Service
-            const location = yield* Location.Service
-            yield* saved.add({
-              projectID: location.project.id,
-              action: "shell",
-              resources: ["Write-Output *", "Show-Value *"],
-            })
+            yield* allowCommands("Write-Output *", "Show-Value *")
             const result = yield* runPermissionCommand(registry, command, path.join(directory.active, "marker"), [])
             expect(result.requests).toEqual([])
             expect(result.exit).toMatchObject({
@@ -1009,21 +1017,17 @@ describe("ShellTool ordinary shell syntax", () => {
       ))
   }
 
-  for (const [command, pattern] of [
-    ["Write-Output\thello", "Write-Output\t*"],
-    ["& 'Write-Output' hello", "& 'Write-Output' *"],
-    ["Write-Output `\n  hello", "Write-Output *"],
-  ]) {
-    test(`PowerShell: always allow covers repeat execution and preserves exact deny: ${command}`, () =>
+  for (const command of ["Write-Output\thello", "& 'Write-Output' hello", "Write-Output `\n  hello"]) {
+    test(`PowerShell: every run asks and an exact deny holds: ${command}`, () =>
       withScanner(
         (registry, directory) =>
           Effect.gen(function* () {
             const marker = path.join(directory.active, "marker")
             const first = yield* runPermissionCommand(registry, command, marker, ["always"])
-            expect(first.requests).toMatchObject([{ action: "shell", resources: [command], save: [pattern] }])
+            expect(first.requests).toMatchObject([{ action: "shell", resources: [command], save: undefined }])
             expect(first.exit).toMatchObject({ _tag: "Success", value: { status: "completed", metadata: { exit: 0 } } })
-            const repeat = yield* runPermissionCommand(registry, command, marker, [])
-            expect(repeat.requests).toEqual([])
+            const repeat = yield* runPermissionCommand(registry, command, marker, ["once"])
+            expect(repeat.requests).toHaveLength(1)
             expect(repeat.exit).toMatchObject({
               _tag: "Success",
               value: { status: "completed", metadata: { exit: 0 } },
@@ -1853,7 +1857,8 @@ describe("ShellTool", () => {
                 source: { type: "tool", messageID: toolIdentity.messageID, id: "call-shell" },
               },
             ])
-            expect(assertions[0]?.save).toEqual(isWindows ? ["[Console]::Out.Write(*", "Start-Sleep *"] : ["printf *"])
+            expect(assertions[0]?.save).toBeUndefined()
+            expect(assertions[0]?.metadata).toEqual({ command: helloCommand, folder: tmp.path })
           }),
         )
       }),
@@ -2002,7 +2007,8 @@ describe("ShellTool", () => {
               expect(assertions).toHaveLength(1)
               expect(assertions[0]).toMatchObject({
                 resources: ["printf one", "printf two"],
-                save: ["printf *", "printf *"],
+                save: undefined,
+                metadata: { command: "printf one && printf two", folder: tmp.path },
               })
             }),
           ),
@@ -2184,7 +2190,12 @@ describe("ShellTool", () => {
             })
             expect(assertions).toMatchObject([
               { action: "external_directory", resources: ["*"], save: undefined },
-              { action: "shell", resources: [command], save: undefined, metadata: { reason: "unterminated-quote" } },
+              {
+                action: "shell",
+                resources: [command],
+                save: undefined,
+                metadata: { command, reason: "unterminated-quote" },
+              },
             ])
             expect(yield* Effect.promise(() => Bun.file(path.join(tmp.path, "marker")).exists())).toBe(false)
           }).pipe(
@@ -2224,9 +2235,9 @@ describe("ShellTool", () => {
             )
             expect(assertions.map((item) => item.action)).toEqual(["shell", "external_directory", "shell", "shell"])
             expect(assertions[1]?.resources).toEqual([path.join(realpathSync(os.homedir()), "*")])
-            expect(assertions[0]).toMatchObject({ resources: ["echo $((1 + 1))"], save: ["echo *"] })
-            expect(assertions[2]).toMatchObject({ resources: ["pwd"], save: ["pwd *"] })
-            expect(assertions[3]).toMatchObject({ resources: ["pwd"], save: ["pwd *"] })
+            expect(assertions[0]).toMatchObject({ resources: ["echo $((1 + 1))"], save: undefined })
+            expect(assertions[2]).toMatchObject({ resources: ["pwd"], save: undefined })
+            expect(assertions[3]).toMatchObject({ resources: ["pwd"], save: undefined })
           }),
         ),
       { timeout: 15_000 },

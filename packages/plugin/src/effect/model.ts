@@ -14,6 +14,8 @@ export interface ModelEditor {
   readonly default: {
     get(): { providerID: string; modelID: string } | undefined
     set(providerID: string, modelID: string): void
+    /** Used only in place of a default of the same provider. */
+    suggest(providerID: string, modelID: string): void
   }
   /** Immutable provider inputs, including inactive templates, before model transforms. */
   readonly provider: {

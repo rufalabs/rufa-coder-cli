@@ -334,11 +334,8 @@ describe.concurrent("Worktree", () => {
       expect(yield* Effect.promise(() => $`git rev-parse HEAD`.cwd(created.directory).text())).toBe(
         yield* Effect.promise(() => $`git rev-parse HEAD`.cwd(clone).text()),
       )
-      expect(yield* Effect.promise(() => Bun.file(path.join(created.directory, "setup.json")).json())).toEqual([
-        clone,
-        created.directory,
-        created.directory,
-      ])
+      // The command was saved for the other folder, and this one only says that it is the same project.
+      expect(yield* Effect.promise(() => Bun.file(path.join(created.directory, "setup.json")).exists())).toBe(false)
     }),
   )
 

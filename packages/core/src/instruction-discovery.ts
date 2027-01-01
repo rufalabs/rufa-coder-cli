@@ -129,6 +129,9 @@ export function filenames(discovery: Pick<Interface, "claude">) {
   return discovery.claude ? ["RUFA.md", "AGENTS.md", "CLAUDE.md"] : ["RUFA.md", "AGENTS.md"]
 }
 
+export const isFilename = (name: string) =>
+  filenames({ claude: true }).some((item) => item.toLowerCase() === name.toLowerCase())
+
 export function render(files: ReadonlyArray<File>) {
   return files.map((file) => `Instructions from: ${file.path}\n${file.content}`).join("\n\n")
 }

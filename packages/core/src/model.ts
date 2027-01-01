@@ -58,6 +58,7 @@ export type Realtime = Model.Realtime
 
 export const Ref = Model.Ref
 export type Ref = typeof Ref.Type
+export const suggested = Model.suggested
 
 export const Promotion = Model.Promotion
 export type Promotion = Model.Promotion
@@ -80,6 +81,8 @@ export interface Editor {
   readonly default: {
     readonly get: () => { providerID: Provider.ID; modelID: ID } | undefined
     readonly set: (providerID: Provider.ID, modelID: ID) => void
+    /** For a project: used only in place of a default of the same provider. */
+    readonly suggest: (providerID: Provider.ID, modelID: ID) => void
   }
   /** Coherent, read-only provider inputs, including definitions from inactive providers. */
   readonly provider: {
@@ -140,6 +143,7 @@ export const resolveRef = Effect.fn("Model.resolveRef")(function* (models: Inter
 type Data = {
   models: Map<Provider.ID, ReadonlyMap<ID, Info>>
   defaultModel?: { providerID: Provider.ID; modelID: ID }
+  suggestedModel?: { providerID: Provider.ID; modelID: ID }
 }
 
 const layer = Layer.effect(
@@ -213,6 +217,9 @@ const layer = Layer.effect(
             get: () => data.defaultModel,
             set: (providerID, modelID) => {
               data.defaultModel = { providerID, modelID }
+            },
+            suggest: (providerID, modelID) => {
+              data.suggestedModel = { providerID, modelID }
             },
           },
           provider: {
@@ -381,8 +388,9 @@ const layer = Layer.effect(
             selected && value.byProvider.get(Provider.ID.make(selected.providerID))?.get(ID.make(selected.modelID))
           return model?.enabled ? model : undefined
         }
+        const suggest = (model: Info | undefined) => suggested(model, enabled(value.data.suggestedModel))
         const configured = enabled(value.data.defaultModel)
-        if (configured) return configured
+        if (configured) return suggest(configured)
         // Without a configured default, follow the last unarchived top-level Session, across all projects.
         const recent = yield* db
           .select({ model: SessionTable.model })
@@ -392,9 +400,9 @@ const layer = Layer.effect(
           .limit(1)
           .get()
           .pipe(Effect.orDie)
-        return (
+        return suggest(
           enabled(recent?.model ? { providerID: recent.model.providerID, modelID: recent.model.id } : undefined) ??
-          value.available.find(supportsText)
+            value.available.find(supportsText),
         )
       }),
       small: Effect.fn("Model.small")(function* (providerID) {

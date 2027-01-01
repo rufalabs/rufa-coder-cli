@@ -171,6 +171,10 @@ const layer = Layer.effect(
           return info && { info, variant: agent.model.variant ?? minimalVariant(info) }
         }
         if (!primary) return
+        if (agent.suggested?.providerID === primary.ref.providerID) {
+          const info = yield* model.get(agent.suggested.providerID, agent.suggested.id)
+          if (info) return { info, variant: agent.suggested.variant ?? minimalVariant(info) }
+        }
         const small = yield* model.small(primary.ref.providerID)
         if (small) return { info: small, variant: minimalVariant(small) }
         // Without a lower variant, the primary model at its selected variant is already the fallback.

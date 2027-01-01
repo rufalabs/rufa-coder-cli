@@ -1,5 +1,8 @@
 export * as Worktree from "./worktree.js"
 
+import { Config } from "./config.js"
+import { StartCommand } from "./project/start-command.js"
+import { Rufa } from "@rufa-coder/util/rufa"
 import { Context, Effect, Layer, Schema } from "effect"
 import { and, asc, desc, eq, isNull, sql } from "drizzle-orm"
 import path from "path"
@@ -206,6 +209,13 @@ const layer = Layer.effect(
       return found
     })
 
+    /** What the user said about the settings of a folder, which can also be a new copy with other settings. */
+    const approval = Effect.fnUntraced(function* (directory: AbsolutePath) {
+      const context = yield* locations.contextEffect(Location.Ref.make({ directory }))
+      const config = Context.get(context, Config.Service)
+      return config.approval ? yield* config.approval() : "waiting"
+    })
+
     const create = Effect.fn("Worktree.create")(function* (input: CreateInput, current?: WorktreeStrategies.Interface) {
       const row = yield* project(input.projectID)
       const settings = yield* load(row.worktree, current)
@@ -238,14 +248,30 @@ const layer = Layer.effect(
           replace: true,
         }),
       )
-      const command = row.commands?.start?.trim()
-      if (command) {
+      const saved = StartCommand.of(row.commands, sourceDirectory)
+      const waits =
+        !saved || !("start" in saved)
+          ? undefined
+          : (yield* approval(sourceDirectory)) === "waiting"
+            ? sourceDirectory
+            : (yield* approval(result.directory)) === "waiting"
+              ? result.directory
+              : undefined
+      const notices = [
+        ...(created.notices ?? []),
+        ...(saved && "notice" in saved ? [saved.notice] : []),
+        ...(waits === undefined ? [] : [StartCommand.waiting(waits)]),
+      ]
+      yield* Effect.forEach(notices, (notice) => Effect.logWarning(notice, { directory: result.directory }))
+      if (saved && "start" in saved && waits === undefined) {
+        const command = saved.start
         const windows = process.platform === "win32"
         yield* processService
           .run(
             ChildProcess.make(windows ? command : "bash", windows ? [] : ["-lc", command], {
               cwd: result.directory,
               env: {
+                ...Rufa.withoutSecrets,
                 RUFA_CODER_WORKTREE_BASE: sourceDirectory,
                 RUFA_CODER_WORKTREE_PATH: result.directory,
               },
@@ -264,7 +290,7 @@ const layer = Layer.effect(
             ),
           )
       }
-      return result
+      return { ...result, ...(notices.length > 0 ? { notices } : {}) }
     }, Effect.scoped)
 
     const remove = Effect.fn("Worktree.remove")(function* (input: RemoveInput, current?: WorktreeStrategies.Interface) {

@@ -13,6 +13,7 @@ import { Watcher } from "../../filesystem/watcher.js"
 import { InstructionDiscovery } from "../../instruction-discovery.js"
 import { Instructions } from "../../instructions/index.js"
 import { Location } from "../../location.js"
+import { ProjectFile } from "../../project-file.js"
 import { SessionInstructions } from "../../session/instructions.js"
 
 const decoder = new TextDecoder()
@@ -56,8 +57,12 @@ export const Plugin = define({
             ]
           : []
       const loaded: { current: Loaded } = { current: { type: "available", files: [] } }
-      const configured: { sources: string[]; remote: Map<string, InstructionDiscovery.File> } = {
-        sources: [],
+      // Each source, with the folder that its files must be in when only a project's settings name it.
+      const configured: {
+        sources: Map<string, string | undefined>
+        remote: Map<string, InstructionDiscovery.File>
+      } = {
+        sources: new Map(),
         remote: new Map(),
       }
 
@@ -100,6 +105,7 @@ export const Plugin = define({
           environment,
           start,
           stop,
+          root,
           names,
           exclude: discovery.global ? undefined : new Set(globalFiles),
         })
@@ -134,7 +140,7 @@ export const Plugin = define({
         const files: InstructionDiscovery.File[] = []
         const watched = new Set<string>()
         let unavailable = false
-        for (const source of configured.sources) {
+        for (const [source, folder] of configured.sources) {
           if (isUrl(source)) {
             const file = configured.remote.get(source)
             if (file) files.push(file)
@@ -142,6 +148,12 @@ export const Plugin = define({
           }
           if (!environment.available) continue
           for (const item of (yield* match(source)).toSorted()) {
+            // `docs/rules.md` in the user's settings names a file of each project, so a project may not lead it elsewhere.
+            if (
+              (project || folder !== undefined) &&
+              !(yield* ProjectFile.usable(environment, item, folder ?? root, folder !== undefined))
+            )
+              continue
             const resolved = yield* fs.resolve(item)
             if (watched.has(resolved)) continue
             watched.add(resolved)
@@ -171,11 +183,15 @@ export const Plugin = define({
       const reconfigure = Effect.fn("ConfigInstructionPlugin.reconfigure")(
         function* () {
           const entries = yield* config.entries()
-          const sources = Array.from(
-            new Set(entries.flatMap((entry) => (entry.type === "document" ? (entry.info.instructions ?? []) : []))),
-          )
+          const sources = new Map<string, string | undefined>()
+          for (const entry of entries) {
+            if (entry.type !== "document") continue
+            const folder = entry.project && entry.path ? ProjectFile.root(root, path.dirname(entry.path)) : undefined
+            for (const source of entry.info.instructions ?? [])
+              sources.set(source, sources.has(source) ? sources.get(source) && folder : folder)
+          }
           const fetched = yield* Effect.forEach(
-            sources.filter(isUrl),
+            [...sources.keys()].filter(isUrl),
             (url) =>
               HttpClientRequest.get(url).pipe(
                 http.execute,

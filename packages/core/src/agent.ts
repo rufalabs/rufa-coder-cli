@@ -16,6 +16,7 @@ export const Color = Agent.Color
 
 export const Info = Agent.Info
 export type Info = Agent.Info
+export const secretFiles = Agent.secretFiles
 
 export { Event } from "@rufa-coder/schema/agent"
 

@@ -323,6 +323,8 @@ export function modelHost(models: Model.Interface): Plugin.Context["model"] {
           default: {
             get: editor.default.get,
             set: (providerID, modelID) => editor.default.set(Provider.ID.make(providerID), Model.ID.make(modelID)),
+            suggest: (providerID, modelID) =>
+              editor.default.suggest(Provider.ID.make(providerID), Model.ID.make(modelID)),
           },
           provider: {
             list: editor.provider.list,

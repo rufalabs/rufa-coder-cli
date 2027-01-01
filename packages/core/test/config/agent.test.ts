@@ -12,6 +12,8 @@ import { Model } from "@rufa-coder/schema/model"
 import { ConfigAgentPlugin } from "@rufa-coder/core/config/plugin/agent"
 import { AppNodeBuilder } from "@rufa-coder/core/effect/app-node-builder"
 import { LayerNode } from "@rufa-coder/util/effect/layer-node"
+import { Location } from "@rufa-coder/core/location"
+import { testLocationLayer } from "../fixture/mcp"
 import { FSUtil } from "@rufa-coder/util/fs-util"
 import { Global } from "@rufa-coder/util/global"
 import { Permission } from "@rufa-coder/core/permission"
@@ -26,7 +28,8 @@ import { testEffect } from "../lib/effect"
 import { agentHost, host } from "../plugin/host"
 
 const it = testEffect(
-  AppNodeBuilder.build(LayerNode.group([Agent.node, Bus.node, FSUtil.node, Global.node, Flag.node]), [
+  AppNodeBuilder.build(LayerNode.group([Agent.node, Bus.node, FSUtil.node, Global.node, Flag.node, Location.node]), [
+    Location.node.replace(testLocationLayer),
     Flag.node.replace(Flag.testLayer()),
   ]),
 )
@@ -185,9 +188,12 @@ permissions: [{ action: edit, resource: "*", effect: deny }]`,
   it.effect("matches Windows paths against home-relative permissions", () =>
     Effect.gen(function* () {
       const permissions = yield* loadHomePermissions("C:\\Users\\test")
+      // Without the default, which asks for everything outside the project.
       const withAllowExternal: Permission.Ruleset = [
         { action: "external_directory", resource: "*", effect: "allow" },
-        ...permissions,
+        ...permissions.filter(
+          (rule) => rule.action !== "external_directory" || rule.effect !== "ask" || rule.resource !== "*",
+        ),
       ]
       expect(permissions).toContainEqual({
         action: "external_directory",

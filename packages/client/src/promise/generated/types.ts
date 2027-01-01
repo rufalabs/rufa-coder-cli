@@ -551,7 +551,7 @@ export type ReferenceLocalSource = { type: "local"; path: AbsolutePath }
 
 export type WorktreeDirectory = { directory: AbsolutePath; strategy?: string }
 
-export type WorktreeInfo = { directory: AbsolutePath }
+export type WorktreeInfo = { directory: AbsolutePath; notices?: Array<string> }
 
 export type LocationPublicInfo = {
   directory: AbsolutePath
@@ -574,7 +574,7 @@ export type PermissionRule = {
   action: string
   resource: string
   effect: PermissionEffect
-  source?: "default" | "project"
+  source?: "default" | "project" | "project-agent"
 }
 
 export type PluginInfo = { id?: PluginID; source: PluginSource; features: PluginFeatures; state: PluginState }
@@ -3210,6 +3210,7 @@ export type ConfigEntry =
           }>
         }
       }
+      project?: boolean
     }
   | { type: "directory"; path: AbsolutePath; project?: boolean }
 
@@ -3321,6 +3322,7 @@ export type AgentInfo = {
   id: AgentID
   name: string
   model?: ModelRef
+  suggested?: ModelRef
   request: ProviderRequest
   system?: string
   instructions?: string | { selected: string; unselected: string }
@@ -3330,6 +3332,7 @@ export type AgentInfo = {
   color?: AgentColor
   steps?: number
   permissions: PermissionRuleset
+  project?: boolean
 }
 
 export type SessionsResponse = {
@@ -4092,7 +4095,7 @@ export type SessionCreateInput = {
         readonly action: string
         readonly resource: string
         readonly effect: "allow" | "deny" | "ask"
-        readonly source?: "default" | "project"
+        readonly source?: "default" | "project" | "project-agent"
       }>
     | null
     | undefined
@@ -4134,7 +4137,7 @@ export type SessionUpdateInput = {
         readonly action: string
         readonly resource: string
         readonly effect: "allow" | "deny" | "ask"
-        readonly source?: "default" | "project"
+        readonly source?: "default" | "project" | "project-agent"
       }>
     | null
     | undefined
@@ -4620,7 +4623,7 @@ export type ExperimentalSessionImportInput = {
       readonly action: string
       readonly resource: string
       readonly effect: "allow" | "deny" | "ask"
-      readonly source?: "default" | "project"
+      readonly source?: "default" | "project" | "project-agent"
     }>
     readonly revert?: {
       readonly messageID: string

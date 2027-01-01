@@ -146,6 +146,8 @@ export class Document extends Schema.Class<Document>("Config.Document")({
   type: Schema.Literal("document"),
   path: AbsolutePath.pipe(optional),
   info: Info,
+  /** It belongs to a project, not to the user. */
+  project: Schema.Boolean.pipe(optional),
 }) {}
 
 export class Directory extends Schema.Class<Directory>("Config.Directory")({

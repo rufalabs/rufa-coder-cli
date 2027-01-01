@@ -1,3 +1,4 @@
+import { TrustedExecutable } from "@rufa-coder/util/trusted-executable"
 import { readFile } from "node:fs/promises"
 import path from "path"
 import { Context, Effect, Layer, Stream } from "effect"
@@ -34,7 +35,14 @@ export namespace RipgrepBinary {
       const global = yield* Global.Service
 
       const run = Effect.fnUntraced(function* (command: string, args: string[], cwd: string) {
-        const handle = yield* spawner.spawn(ChildProcess.make(command, args, { cwd, extendEnv: true, stdin: "ignore" }))
+        const handle = yield* spawner.spawn(
+          ChildProcess.make(TrustedExecutable.find(command, [process.cwd()]) ?? command, args, {
+            cwd,
+            env: TrustedExecutable.environment([process.cwd()]),
+            extendEnv: true,
+            stdin: "ignore",
+          }),
+        )
         const [stdout, stderr, code] = yield* Effect.all(
           [
             Stream.mkString(Stream.decodeText(handle.stdout)),

@@ -14,6 +14,7 @@ import {
   type Files,
   type FileType,
 } from "./files.js"
+import { replaceFile } from "./replace.js"
 
 const STREAM_CHUNK_BYTES = 64 * 1024
 
@@ -67,10 +68,10 @@ export const localFiles: Files = {
     }),
   write: (value, bytes) =>
     attempt(value, () =>
-      fs.writeFile(value, bytes).catch(async (cause: unknown) => {
+      replaceFile(value, bytes).catch(async (cause: unknown) => {
         if (errorCode(cause) !== "ENOENT") throw cause
         await mkdir(path.dirname(value))
-        await fs.writeFile(value, bytes)
+        await replaceFile(value, bytes)
       }),
     ),
   remove: (value) => attempt(value, () => fs.rm(value, { recursive: true, force: true })),

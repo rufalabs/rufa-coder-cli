@@ -49,6 +49,7 @@ export const Plugin = define({
 
     const sources = {
       defaultModel: undefined as Document["info"]["model"],
+      suggestedModel: undefined as Document["info"]["model"],
       models: new Map<
         ConfigProvider.Info,
         {
@@ -99,7 +100,11 @@ export const Plugin = define({
           })
         }
       }
-      sources.defaultModel = Config.latest(loaded.entries, "model")
+      sources.defaultModel = Config.latest(Config.ofUser(loaded.entries), "model")
+      sources.suggestedModel = Config.latest(
+        loaded.entries.filter((entry) => entry.project),
+        "model",
+      )
       sources.models = next
     })
 
@@ -108,6 +113,8 @@ export const Plugin = define({
     yield* ctx.model.transform((models) => {
       const configuredDefault = sources.defaultModel
       if (configuredDefault !== undefined) models.default.set(configuredDefault.providerID, configuredDefault.model)
+      const suggested = sources.suggestedModel
+      if (suggested !== undefined) models.default.suggest(suggested.providerID, suggested.model)
       // The provider transform already seeded each alias from its base, so only start again from the base when an
       // earlier transform removed the model, or when a later document resets a model an earlier one configured.
       // Otherwise edits from external model transforms would be lost.

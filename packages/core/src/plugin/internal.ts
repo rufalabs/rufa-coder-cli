@@ -72,6 +72,7 @@ import { SessionInstructions } from "../session/instructions.js"
 import { SessionSearch } from "../session/search.js"
 import { SessionSearchBuild } from "../session/search-build.js"
 import { SessionStore } from "../session/store.js"
+import { SessionRunnerModel } from "../session/runner/model.js"
 import { SubagentJob } from "../session/subagent-job.js"
 import { SharedCache } from "../shared-cache.js"
 import { Shell } from "../shell.js"
@@ -135,7 +136,6 @@ import { GatewayDiscoveryPlugin } from "./provider/discovery.js"
 import { DynamicProviderPlugin } from "./provider/dynamic.js"
 import { SkillPlugin } from "./skill.js"
 import { McpSkillPlugin } from "./mcp-skill.js"
-import { VcsHgPlugin } from "./vcs/hg.js"
 import { ToolInputRepairPlugin } from "./tool-input-repair.js"
 import { OptimizePlugin } from "./optimize.js"
 import { VcsGitPlugin } from "./vcs/git.js"
@@ -206,6 +206,7 @@ const nodes = [
   SessionSearch.node,
   SessionSearchBuild.node,
   SessionStore.node,
+  SessionRunnerModel.node,
   SubagentJob.node,
   SharedCache.node,
   Shell.node,
@@ -243,7 +244,6 @@ const pre = [
   CommandPlugin.Plugin,
   GoalPlugin.Plugin,
   SkillPlugin.Plugin,
-  VcsHgPlugin.Plugin,
   ModelsDevPlugin,
   ...ProviderPlugins,
   PatchTool.Plugin,

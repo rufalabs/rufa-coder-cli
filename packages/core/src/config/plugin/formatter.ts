@@ -37,7 +37,16 @@ export const Plugin = define({
         processes,
         bin: global.bin,
       })
-      builtIns.forEach(editor.set)
+      // What runs code of the project needs more than a general yes.
+      const own = new Set(
+        Config.ofUser(loaded.entries).flatMap((entry) =>
+          entry.type === "document" && typeof entry.info.formatter === "object"
+            ? Object.keys(entry.info.formatter)
+            : [],
+        ),
+      )
+      const usable = (formatter: Info | undefined) => formatter?.ofProject !== true || own.has(formatter.name)
+      builtIns.filter(usable).forEach(editor.set)
       if (configured === true) return
 
       for (const [name, entry] of Object.entries(configured)) {
@@ -46,6 +55,7 @@ export const Plugin = define({
           continue
         }
         const builtIn = builtIns.find((formatter) => formatter.name === name)
+        if (!entry.command && !usable(builtIn)) continue
         const current: Info = {
           name,
           extensions: entry.extensions ?? builtIn?.extensions ?? [],

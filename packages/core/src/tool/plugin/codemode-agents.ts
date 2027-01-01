@@ -25,6 +25,7 @@ import { SessionBackground } from "../../session/background.js"
 import { SessionContext } from "../../session/context.js"
 import { SessionEvent } from "../../session/event.js"
 import type { SessionMessage } from "../../session/message.js"
+import { SessionRunnerModel } from "../../session/runner/model.js"
 import { SessionSchema } from "../../session/schema.js"
 import { SessionMessageTable } from "../../session/sql.js"
 import { SessionConfirmation } from "../../session/confirmation.js"
@@ -72,6 +73,7 @@ export const Plugin = {
     const config = yield* Config.Service
     const permission = yield* Permission.Service
     const models = yield* Model.Service
+    const selection = yield* SessionRunnerModel.Service
     const registry = yield* CodeModeAgents.Service
     const skills = yield* Skill.Service
     const jobs = yield* Job.Service
@@ -404,7 +406,9 @@ export const Plugin = {
           ...Permission.invocation(execution),
         })
         const model =
-          input.model === undefined ? (info.model ?? parent.model) : yield* resolveModelRef(models, input.model)
+          input.model === undefined
+            ? Model.suggested(info.model ?? parent.model, info.suggested)
+            : yield* resolveModelRef(models, selection, parent, input.model)
         return { parent, info, model }
       })
 
@@ -756,7 +760,7 @@ export const Plugin = {
       const parent = yield* sessions.get(execution.sessionID)
       const model = yield* lowVariant(
         models,
-        input.model === undefined ? parent.model : yield* resolveModelRef(models, input.model),
+        input.model === undefined ? parent.model : yield* resolveModelRef(models, selection, parent, input.model),
       )
       const agent = parent.agent ?? Agent.defaultID
       const selected = yield* context.resolveModel(model === undefined ? parent : { ...parent, model }, {

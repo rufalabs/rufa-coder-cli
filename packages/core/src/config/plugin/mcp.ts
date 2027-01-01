@@ -18,8 +18,13 @@ function apply(mcp: Mcp.Interface, loaded: { readonly entries: readonly Entry[] 
       ...documents.flatMap((entry) => (entry.info.mcp?.timeout ? [entry.info.mcp.timeout] : [])),
     )
     const servers = new Map<string, ServerConfig>()
+    const own = new Set(
+      documents.filter((entry) => !entry.project).flatMap((entry) => Object.keys(entry.info.mcp?.servers ?? {})),
+    )
     for (const document of documents) {
       for (const [name, server] of Object.entries(document.info.mcp?.servers ?? {})) {
+        // A project cannot put another server in the place of the user's.
+        if (document.project && own.has(name)) continue
         servers.set(name, server)
       }
     }

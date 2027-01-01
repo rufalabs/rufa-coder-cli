@@ -12,6 +12,8 @@ import { Environment } from "../../environment/index.js"
 import { FileAccess } from "../../file-access.js"
 import { Location } from "../../location.js"
 import { Model } from "../../model.js"
+import { SessionRunnerModel } from "../../session/runner/model.js"
+import { resolveModelRef } from "./subagent.js"
 import { Permission } from "../../permission.js"
 import { Session } from "../../session.js"
 import { SubagentDepth } from "../../session/subagent-depth.js"
@@ -49,6 +51,7 @@ export const Plugin = {
     const agents = yield* Agent.Service
     const config = yield* Config.Service
     const models = yield* Model.Service
+    const selection = yield* SessionRunnerModel.Service
     const fs = yield* FSUtil.Service
     const access = yield* FileAccess.Service
     const permission = yield* Permission.Service
@@ -83,6 +86,14 @@ export const Plugin = {
           })
         return session
       })
+    // Otherwise a session in plan mode could have the change made by one that is not.
+    const staysInMode = Effect.fnUntraced(function* (from: Session.Info, next: Agent.Info | undefined) {
+      const current = yield* agents.resolve(from.agent)
+      if (Permission.Policy.lifts(current?.permissions ?? [], next?.permissions ?? []))
+        return yield* new ToolFailure({
+          message: `The mode ${from.agent ?? "of this session"} refuses more than ${next?.id ?? "the other one"} does. Ask the user to switch the mode first.`,
+        })
+    })
     const metadata = (sessionID: Session.ID) => ({ [originKey]: { sessionID } })
 
     yield* ctx.tool
@@ -136,12 +147,9 @@ export const Plugin = {
               const agent = yield* agents.resolve(input.agent)
               if (agent === undefined || agent.hidden || agent.mode === "subagent")
                 return yield* new ToolFailure({ message: `Agent ${input.agent ?? "default"} can't run a session.` })
+              yield* staysInMode(from, agent)
               const model =
-                input.model === undefined
-                  ? from.model
-                  : yield* Model.resolveRef(models, input.model).pipe(
-                      Effect.mapError((error) => new ToolFailure({ message: error.reason })),
-                    )
+                input.model === undefined ? from.model : yield* resolveModelRef(models, selection, from, input.model)
               const session = yield* sessions.create({
                 location: Location.Ref.make({ directory }),
                 agent: agent.id,
@@ -169,6 +177,7 @@ export const Plugin = {
             Effect.gen(function* () {
               const from = yield* caller(context.sessionID)
               const target = yield* sessions.get(input.sessionID)
+              yield* staysInMode(from, yield* agents.resolve(target.agent))
               yield* permission.assert({
                 action: "rufa_coder_session_prompt",
                 resources: [input.sessionID],

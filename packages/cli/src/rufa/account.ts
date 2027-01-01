@@ -1,3 +1,4 @@
+import { visible } from "@rufa-coder/util/visible"
 import { Brand } from "@rufa-coder/util/brand"
 import { Keychain } from "@rufa-coder/util/keychain"
 import { Rufa } from "@rufa-coder/util/rufa"
@@ -113,12 +114,12 @@ function parse(text: string): unknown {
   }
 }
 
-/** Text from a server must not be able to move the cursor or recolor the terminal. */
-export const printable = (text: string) =>
-  text
-    .replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ")
-    .trim()
-    .slice(0, 300)
+/**
+ * Text from a server or a project must not be able to move the cursor or recolor the terminal, or to look like another
+ * text.
+ */
+export const printable = (text: string, length = 300) =>
+  visible(text.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").trim()).slice(0, length)
 
 export function field(value: unknown, name: string): unknown {
   return typeof value === "object" && value !== null && !Array.isArray(value) && Object.hasOwn(value, name)

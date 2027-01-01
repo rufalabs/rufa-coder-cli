@@ -88,6 +88,7 @@ const layer = Layer.effect(
           environment: cwd.environment,
           start: cwd.absolute,
           stop,
+          root: containsDirectory(location.project.directory, cwd.absolute) ? location.project.directory : cwd.absolute,
           names: InstructionDiscovery.filenames(discovery),
           formatPath: (target) => SessionCwd.format(cwd, target, environment.id),
         })

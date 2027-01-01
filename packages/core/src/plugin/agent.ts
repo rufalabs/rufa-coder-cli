@@ -83,12 +83,10 @@ export const Plugin = define({
           { action: "webfetch*", resource: "*", effect: "allow" },
           { action: "websearch", resource: "*", effect: "allow" },
           { action: "read", resource: "*", effect: "allow" },
-          { action: "read", resource: "*.env", effect: "ask" },
-          { action: "read", resource: "*.env.*", effect: "ask" },
-          { action: "read", resource: "*.env.example", effect: "allow" },
+          ...Agent.secretFiles,
           { action: "execute", resource: "*", effect: "allow" },
           { action: "subagent", resource: "*", effect: "deny" },
-          { action: "external_directory", resource: "*", effect: "allow" },
+          { action: "external_directory", resource: "*", effect: "ask" },
         )
       })
 

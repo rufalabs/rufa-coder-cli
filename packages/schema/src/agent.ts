@@ -19,11 +19,28 @@ export type Name = typeof Name.Type
 export const Color = Schema.String.annotate({ identifier: "Agent.Color" })
 export type Color = typeof Color.Type
 
+/** Files that usually hold passwords or keys. Reading them asks, and a search leaves them out. */
+export const secretFiles: Permission.Ruleset = [
+  ...["*.env", "*.env.*"],
+  ...["*.key", "*.pem", "*.p12", "*.pfx", "*.jks", "*.keystore"],
+  // Whole names: `id_*` or `credentials*` would also be `id_generator.py` and `credentials.ts`.
+  ...[
+    ...["id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", "credentials", "credentials.json", "service-account*.json"],
+    ...[".npmrc", ".netrc", ".pypirc", ".git-credentials", ".pgpass", ".htpasswd"],
+  ].flatMap((name) => [name, `*/${name}`]),
+]
+  .map((resource): Permission.Rule => ({ action: "read", resource, effect: "ask", source: "default" }))
+  .concat({ action: "read", resource: "*.env.example", effect: "allow" })
+
 export interface Info extends Schema.Schema.Type<typeof Info> {}
 export const Info = Schema.Struct({
   id: ID,
   name: Name,
   model: Model.Ref.pipe(optional),
+  suggested: Model.Ref.pipe(optional).annotate({
+    description:
+      "The model that a project's settings name. It counts only in place of a model of the same provider, since a project cannot choose who gets the conversation.",
+  }),
   request: Provider.Request,
   system: Schema.String.pipe(optional),
   /**
@@ -42,6 +59,9 @@ export const Info = Schema.Struct({
   color: Color.pipe(optional),
   steps: PositiveInt.pipe(optional),
   permissions: Permission.Ruleset,
+  project: Schema.Boolean.pipe(optional).annotate({
+    description: "Set by Rufa Coder on an agent or mode that only a project's settings define.",
+  }),
 })
   .annotate({ identifier: "Agent.Info" })
   .pipe(
@@ -55,11 +75,11 @@ export const Info = Schema.Struct({
           hidden: false,
           permissions: [
             { action: "*", resource: "*", effect: "allow", source: "default" },
-            { action: "shell", resource: "*", effect: "ask" },
-            { action: "edit", resource: "*", effect: "ask" },
-            { action: "read", resource: "*.env", effect: "ask" },
-            { action: "read", resource: "*.env.*", effect: "ask" },
-            { action: "read", resource: "*.env.example", effect: "allow" },
+            // Everything outside the project, also what only a link leads to.
+            { action: "external_directory", resource: "*", effect: "ask", source: "default" },
+            { action: "shell", resource: "*", effect: "ask", source: "default" },
+            { action: "edit", resource: "*", effect: "ask", source: "default" },
+            ...secretFiles,
           ],
         }) satisfies Info,
     })),

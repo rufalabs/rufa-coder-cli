@@ -176,6 +176,8 @@ function project(
       title: "Parent session",
       agent: Agent.ID.make("build"),
       model: parentModel,
+      // A command that a project wrote asks before it runs, and nobody answers here.
+      permissions: [{ action: "shell", resource: "printf ready", effect: "allow" }],
     })
   })
 }

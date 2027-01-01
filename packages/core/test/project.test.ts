@@ -3,10 +3,9 @@ import { $ } from "bun"
 import { eq } from "drizzle-orm"
 import fs from "fs/promises"
 import path from "path"
-import { Duration, Effect, Fiber, Layer, PlatformError, Sink, Stream } from "effect"
+import { Effect, Layer, PlatformError, Sink, Stream } from "effect"
 import { ChildProcessSpawner } from "effect/process"
 import { ExitCode, makeHandle, ProcessId } from "effect/process/ChildProcessSpawner"
-import { TestClock } from "effect/testing"
 import { AppNodeBuilder } from "@rufa-coder/core/effect/app-node-builder"
 import { LayerNode } from "@rufa-coder/util/effect/layer-node"
 import { ArtifactTable } from "@rufa-coder/core/artifact/sql"
@@ -609,7 +608,7 @@ describe("Project.resolve", () => {
     }),
   )
 
-  it.live("prefers the nearest mercurial marker over an outer git repository", () =>
+  it.live("a mercurial folder is an ordinary one, so the outer git repository counts", () =>
     Effect.gen(function* () {
       const tmp = yield* tmpdirScoped()
       const nested = path.join(tmp.path, "nested")
@@ -622,8 +621,8 @@ describe("Project.resolve", () => {
 
       const result = yield* project.resolve(abs(path.join(nested, "app")))
 
-      expect(result.vcs?.type).toBe("hg")
-      expect(result.directory).toBe(yield* real(nested))
+      expect(result.vcs?.type).toBe("git")
+      expect(result.directory).toBe(yield* real(tmp.path))
     }),
   )
 
@@ -645,7 +644,7 @@ describe("Project.resolve", () => {
     }),
   )
 
-  it.live("returns directory project for unreadable mercurial metadata", () =>
+  it.live("a mercurial folder alone is no repository", () =>
     Effect.gen(function* () {
       const tmp = yield* tmpdirScoped()
       yield* Effect.promise(() => fs.mkdir(path.join(tmp.path, ".hg")))
@@ -654,7 +653,7 @@ describe("Project.resolve", () => {
       const result = yield* project.resolve(abs(tmp.path))
       const expected = yield* real(tmp.path)
 
-      expect(result.vcs?.type).toBe("hg")
+      expect(result.vcs).toBeUndefined()
       expect(result.id).toBe(Project.ID.make(Hash.fast(`directory:${expected}`)))
       expect(result.id).not.toBe(Project.ID.global)
     }),
@@ -1140,125 +1139,7 @@ describe("Project.resolve", () => {
     }
   }
 
-  testEffect(Layer.empty).effect(
-    "resolves normalized git origin inside a remote workspace and caches per workspace+dir",
-    () =>
-      Effect.gen(function* () {
-        const workspaceID = Workspace.ID.make("wrk_remote_origin")
-        const connector = remoteConnector((_cwd, args) => {
-          if (args[0] === "rev-parse") return Effect.succeed({ exitCode: 0, stdout: "/workspace/repo\n" })
-          if (args[0] === "remote") return Effect.succeed({ exitCode: 0, stdout: "github.com:Acme/Repo.git\n" })
-          return Effect.succeed({ exitCode: 1 })
-        })
-        const layer = AppNodeBuilder.build(LayerNode.group([Project.node, Database.node, Bus.node]), [connector.node])
-
-        yield* Effect.gen(function* () {
-          const db = (yield* Database.Service).db
-          const project = yield* Project.Service
-          const expectedID = remoteID("github.com/acme/repo")
-          // Pre-seed a local project row to confirm remote resolution does not clobber local canonical/vcs.
-          yield* db
-            .insert(ProjectTable)
-            .values({ id: expectedID, worktree: abs("/local/repo"), vcs: "git", sandboxes: [] })
-            .run()
-
-          const first = yield* project.resolve(abs("/workspace/repo/packages/app"), { local: false, workspaceID })
-          const second = yield* project.resolve(abs("/workspace/repo/packages/app"), { local: false, workspaceID })
-
-          expect(first).toEqual({
-            id: expectedID,
-            directory: abs("/workspace/repo"),
-            canonical: abs("/workspace/repo"),
-            vcs: undefined,
-          })
-          expect(second).toEqual(first)
-          expect(connector.calls).toHaveLength(2)
-          expect((yield* project.list()).find((item) => item.id === expectedID)).toMatchObject({
-            canonical: abs("/local/repo"),
-            vcs: "git",
-          })
-        }).pipe(Effect.provide(layer))
-      }),
-  )
-
-  testEffect(Layer.empty).effect("falls back to root commit inside a remote workspace without origin", () =>
-    Effect.gen(function* () {
-      const workspaceID = Workspace.ID.make("wrk_remote_root")
-      const commit = "0123456789abcdef0123456789abcdef01234567"
-      const connector = remoteConnector((_cwd, args) => {
-        if (args[0] === "rev-parse") return Effect.succeed({ exitCode: 0, stdout: "/workspace/repo\n" })
-        if (args[0] === "remote") return Effect.succeed({ exitCode: 2 })
-        if (args[0] === "rev-list") return Effect.succeed({ exitCode: 0, stdout: `${commit}\n` })
-        return Effect.succeed({ exitCode: 1 })
-      })
-      const layer = AppNodeBuilder.build(LayerNode.group([Project.node, Database.node, Bus.node]), [connector.node])
-
-      yield* Effect.gen(function* () {
-        const project = yield* Project.Service
-        const resolved = yield* project.resolve(abs("/workspace/repo"), { local: false, workspaceID })
-        expect(resolved).toEqual({
-          id: Project.ID.make(commit),
-          directory: abs("/workspace/repo"),
-          canonical: abs("/workspace/repo"),
-          vcs: undefined,
-        })
-      }).pipe(Effect.provide(layer))
-    }),
-  )
-
-  testEffect(Layer.empty).effect(
-    "falls back to directoryID and caches remote git timeouts and transient errors for 30s",
-    () =>
-      Effect.gen(function* () {
-        const workspaceID = Workspace.ID.make("wrk_remote_timeout")
-        let mode: "hang" | "error" | "ok" = "hang"
-        const connector = remoteConnector((_cwd, args) => {
-          if (mode === "hang") return Effect.never
-          if (mode === "error") {
-            return Effect.fail(PlatformError.systemError({ _tag: "NotFound", module: "Test", method: "spawn" }))
-          }
-          if (args[0] === "rev-parse") return Effect.succeed({ exitCode: 0, stdout: "/workspace/repo\n" })
-          if (args[0] === "remote")
-            return Effect.succeed({ exitCode: 0, stdout: "https://github.com/owner/repo.git\n" })
-          return Effect.succeed({ exitCode: 1 })
-        })
-        const layer = AppNodeBuilder.build(LayerNode.group([Project.node, Database.node, Bus.node]), [connector.node])
-
-        yield* Effect.gen(function* () {
-          const project = yield* Project.Service
-          const input = abs("/workspace/repo")
-          const fallbackID = Project.ID.make(Hash.fast(`directory:${input}`))
-
-          const fiber = yield* project
-            .resolve(input, { local: false, workspaceID })
-            .pipe(Effect.forkChild({ startImmediately: true }))
-          yield* TestClock.adjust(Duration.seconds(5))
-          expect((yield* Fiber.join(fiber)).id).toBe(fallbackID)
-          expect(connector.calls).toHaveLength(1)
-
-          // Cached negative entry avoids another 5s stall within 30s.
-          expect((yield* project.resolve(input, { local: false, workspaceID })).id).toBe(fallbackID)
-          expect(connector.calls).toHaveLength(1)
-
-          yield* TestClock.adjust(Duration.seconds(30))
-          mode = "error"
-          expect((yield* project.resolve(input, { local: false, workspaceID })).id).toBe(fallbackID)
-          expect(connector.calls).toHaveLength(2)
-
-          // Transient spawn error is also cached for 30s.
-          expect((yield* project.resolve(input, { local: false, workspaceID })).id).toBe(fallbackID)
-          expect(connector.calls).toHaveLength(2)
-
-          yield* TestClock.adjust(Duration.seconds(30))
-          mode = "ok"
-          expect((yield* project.resolve(input, { local: false, workspaceID })).id).toBe(
-            remoteID("github.com/owner/repo"),
-          )
-        }).pipe(Effect.provide(layer))
-      }),
-  )
-
-  testEffect(Layer.empty).effect("skips git probing while a remote workspace is cold and resolves once connected", () =>
+  testEffect(Layer.empty).effect("starts no git on another computer, whose settings there could name a program", () =>
     Effect.gen(function* () {
       const workspaceID = Workspace.ID.make("wrk_remote_cold")
       let warm = false
@@ -1283,9 +1164,9 @@ describe("Project.resolve", () => {
 
         warm = true
         expect((yield* project.resolve(input, { local: false, workspaceID })).id).toBe(
-          remoteID("github.com/owner/repo"),
+          Project.ID.make(Hash.fast(`directory:${input}`)),
         )
-        expect(connector.calls).toHaveLength(2)
+        expect(connector.calls).toEqual([])
       }).pipe(Effect.provide(layer))
     }),
   )
@@ -1428,61 +1309,5 @@ describe("Project.resolve", () => {
         )
       }).pipe(Effect.provide(layer))
     }),
-  )
-
-  testEffect(Layer.empty).effect(
-    "reconciles cold remote workspace sessions to the resolved git project without duplicating projects",
-    () =>
-      Effect.gen(function* () {
-        const workspaceID = Workspace.ID.make("wrk_reconcile")
-        const otherWorkspaceID = Workspace.ID.make("wrk_other")
-        let warm = false
-        const connector = remoteConnector(
-          (_cwd, args) => {
-            if (args[0] === "rev-parse") return Effect.succeed({ exitCode: 0, stdout: "/workspace/repo\n" })
-            if (args[0] === "remote")
-              return Effect.succeed({ exitCode: 0, stdout: "https://github.com/Owner/Repo.git\n" })
-            return Effect.succeed({ exitCode: 1 })
-          },
-          () => warm,
-        )
-        const layer = AppNodeBuilder.build(
-          LayerNode.group([Project.node, Session.node, SessionProjector.node, Database.node, Bus.node, Global.node]),
-          [connector.node],
-        )
-
-        yield* Effect.gen(function* () {
-          const project = yield* Project.Service
-          const session = yield* Session.Service
-          const root = abs("/workspace/repo")
-          const sub = abs("/workspace/repo/packages/app")
-          const gitID = remoteID("github.com/owner/repo")
-
-          // Created while cold -> stored under directoryID projects.
-          const coldRoot = yield* session.create({ location: Location.Ref.make({ directory: root, workspaceID }) })
-          const coldSub = yield* session.create({ location: Location.Ref.make({ directory: sub, workspaceID }) })
-          const otherWs = yield* session.create({
-            location: Location.Ref.make({ directory: root, workspaceID: otherWorkspaceID }),
-          })
-          expect(coldRoot.projectID).toBe(Project.ID.make(Hash.fast(`directory:${root}`)))
-          expect(coldSub.projectID).toBe(Project.ID.make(Hash.fast(`directory:${sub}`)))
-
-          // Once connected, resolving reconciles workspaceID's sessions and archives empty directory projects.
-          warm = true
-          const resolvedSub = yield* project.resolve(sub, { local: false, workspaceID })
-          expect(resolvedSub.id).toBe(gitID)
-          expect((yield* session.get(coldRoot.id)).projectID).toBe(gitID)
-          expect(yield* session.get(coldSub.id)).toMatchObject({
-            projectID: gitID,
-            subpath: RelativePath.make("packages/app"),
-          })
-          // Sessions in another workspace remain untouched, and its shared root directory project stays unarchived.
-          expect((yield* session.get(otherWs.id)).projectID).toBe(Project.ID.make(Hash.fast(`directory:${root}`)))
-          const activeIDs = (yield* project.list()).map((item) => item.id)
-          expect(activeIDs).toContain(gitID)
-          expect(activeIDs).not.toContain(Project.ID.make(Hash.fast(`directory:${sub}`)))
-          expect(activeIDs).toContain(Project.ID.make(Hash.fast(`directory:${root}`)))
-        }).pipe(Effect.provide(layer))
-      }),
   )
 })

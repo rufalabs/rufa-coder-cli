@@ -1,5 +1,6 @@
 export * as ConfigCommandPlugin from "./command.js"
 
+import { Rufa } from "@rufa-coder/util/rufa"
 import { define } from "@rufa-coder/plugin/effect/plugin"
 import type { Entry } from "@rufa-coder/schema/config"
 import { ConfigCommand } from "@rufa-coder/schema/config/command"
@@ -10,9 +11,15 @@ import { ChildProcess } from "effect/process"
 import { Agent } from "../../agent.js"
 import { Command } from "../../command.js"
 import { Config } from "../../config.js"
+import { FileAccess } from "../../file-access.js"
 import { Location } from "../../location.js"
+import { Model } from "../../model.js"
+import { Permission } from "../../permission.js"
+import { ProjectFile } from "../../project-file.js"
 import { Session } from "../../session.js"
+import { SessionRunnerModel } from "../../session/runner/model.js"
 import { SubagentJob } from "../../session/subagent-job.js"
+import { ShellPermissions } from "../../shell/permissions.js"
 import { ShellSelect } from "../../shell/select.js"
 import { FSUtil } from "@rufa-coder/util/fs-util"
 import { ConfigMarkdown } from "../markdown.js"
@@ -26,18 +33,77 @@ export const Plugin = define({
   effect: Effect.fn(function* (ctx) {
     const config = yield* Config.Service
     const fs = yield* FSUtil.Service
-    const loadEntry = Effect.fnUntraced(function* (entry: Entry) {
-      if (entry.type === "document") return [{ commands: entry.info.commands }]
-      if (entry.type !== "directory") return []
-      const commands = yield* loadDirectory(fs, entry.path)
-      return [{ commands: Object.fromEntries(commands.map((command) => [command.name, command.info])) }]
-    })
     const location = yield* Location.Service
+    const loadEntry = Effect.fnUntraced(function* (entry: Entry) {
+      if (entry.type === "document") return [{ commands: entry.info.commands, project: entry.project }]
+      if (entry.type !== "directory") return []
+      const root = entry.project ? ProjectFile.root(location.project.directory, entry.path) : undefined
+      const commands = yield* loadDirectory(fs, entry.path, root)
+      return [
+        {
+          project: entry.project,
+          commands: Object.fromEntries(commands.map((command) => [command.name, command.info])),
+        },
+      ]
+    })
     const processes = yield* AppProcess.Service
     const shell = yield* ShellSelect.Service
     const sessions = yield* Session.Service
     const agents = yield* Agent.Service
     const subagents = yield* SubagentJob.Service
+    const permission = yield* Permission.Service
+    const models = yield* Model.Service
+    const selection = yield* SessionRunnerModel.Service
+    const access = yield* FileAccess.Service
+    // The person started the command, but the project wrote what runs in it.
+    const ask = Effect.fnUntraced(
+      function* (command: string, program: string, sessionID: Session.ID) {
+        const session = yield* sessions.get(sessionID)
+        const agent = yield* agents.resolve(session.agent)
+        const requests = yield* ShellPermissions.requests(access, {
+          ...{ command, program, once: true },
+          target: yield* access.resolve({ path: location.directory, kind: "directory" }),
+          policy: Effect.succeed(Permission.Policy.fromRules(agent?.permissions ?? [], session.permissions ?? [])),
+        })
+        yield* ShellPermissions.authorize(permission, requests, { sessionID, agent: agent?.id })
+      },
+      (effect, command) =>
+        effect.pipe(
+          Effect.catchDefect((defect) =>
+            defect instanceof Permission.DeclinedError ? Effect.fail(defect) : Effect.die(defect),
+          ),
+          Effect.mapError(() => new Error(`Not run, because nobody allowed it: ${command}`)),
+        ),
+    )
+    // The user chose the mode, so a project's command works in it when the one it names refuses less.
+    const leavesMode = Effect.fnUntraced(function* (sessionID: string, wanted: Agent.ID) {
+      const session = yield* sessions.get(Session.ID.make(sessionID))
+      const current = yield* agents.resolve(session.agent)
+      const next = yield* agents.resolve(wanted)
+      if (!Permission.Policy.lifts(current?.permissions ?? [], next?.permissions ?? [])) return false
+      yield* Effect.logWarning("command of the project stays in the mode that the user chose", { wanted })
+      return true
+    })
+    /** The model for a command. What a project names stays with the provider that the session is with. */
+    const modelFor = Effect.fnUntraced(function* (
+      sessionID: string,
+      project: boolean,
+      own: Model.Ref | undefined,
+      agent: Pick<Agent.Info, "model" | "suggested"> | undefined,
+    ) {
+      if (!project && (own || !agent?.suggested)) return own ?? agent?.model
+      const wanted = own ?? agent?.suggested ?? agent?.model
+      if (wanted === undefined) return
+      const session = yield* sessions.get(Session.ID.make(sessionID))
+      const current = yield* SessionRunnerModel.refOf(selection, models, session)
+      if (!project) return Model.suggested(agent?.model ?? current, agent?.suggested)
+      if (wanted.providerID === current?.providerID) return wanted
+      yield* Effect.logWarning("model of the project's command is not used, since it is of another provider", {
+        wanted,
+      })
+      // Named, since otherwise the model of the agent that the command switches to would take its place.
+      return current
+    })
     const load = Effect.fn("ConfigCommandPlugin.load")(function* () {
       return yield* Effect.forEach(yield* config.entries(), loadEntry).pipe(Effect.map((documents) => documents.flat()))
     })
@@ -57,20 +123,29 @@ export const Plugin = define({
             description: command.description,
             execute: (input) =>
               Effect.gen(function* () {
-                const agent = command.agent === undefined ? undefined : Agent.ID.make(command.agent)
+                const wanted = command.agent === undefined ? undefined : Agent.ID.make(command.agent)
+                const agent =
+                  wanted !== undefined && document.project && (yield* leavesMode(input.sessionID, wanted))
+                    ? undefined
+                    : wanted
                 const commandAgent = agent === undefined ? undefined : (yield* ctx.agent.get({ agentID: agent })).data
-                const model =
-                  command.model === undefined
-                    ? commandAgent?.model
-                    : {
-                        id: command.model.model,
-                        providerID: command.model.providerID,
-                        ...(command.model.variant === undefined ? {} : { variant: command.model.variant }),
-                      }
+                const model = yield* modelFor(
+                  input.sessionID,
+                  document.project === true,
+                  command.model && {
+                    id: command.model.model,
+                    providerID: command.model.providerID,
+                    ...(command.model.variant === undefined ? {} : { variant: command.model.variant }),
+                  },
+                  commandAgent,
+                )
                 const text = yield* evaluateTemplate(command.template, input.prompt.text, {
                   location,
                   processes,
                   shell,
+                  ...(document.project
+                    ? { ask: (command, program) => ask(command, program, Session.ID.make(input.sessionID)) }
+                    : {}),
                 })
                 if (subagent ?? commandAgent?.mode === "subagent") {
                   const parent = yield* sessions.get(input.sessionID)
@@ -119,11 +194,17 @@ export const Plugin = define({
 const commandSources = ConfigMarkdown.sources("command")
 const sourceDirectories = commandSources.directories
 
-function loadDirectory(fs: FSUtil.Interface, directory: string) {
+/** `root` is the project of a project's own folder. */
+function loadDirectory(fs: FSUtil.Interface, directory: string, root?: string) {
   return Effect.gen(function* () {
     const files = yield* fs
       .scan(commandSources.pattern, { cwd: directory, absolute: true, dot: true, symlink: true })
-      .pipe(Effect.orElseSucceed(() => [] as string[]))
+      .pipe(
+        Effect.orElseSucceed(() => [] as string[]),
+        Effect.flatMap(
+          Effect.filter((file) => (root === undefined ? Effect.succeed(true) : ProjectFile.local(fs, file, root))),
+        ),
+      )
     return yield* Effect.forEach(files.toSorted(), (filepath) =>
       fs.readFileStringSafe(filepath).pipe(
         Effect.flatMap((content) => (content === undefined ? Effect.undefined : decode(directory, filepath, content))),
@@ -172,6 +253,8 @@ function evaluateTemplate(
     readonly location: Location.Info
     readonly processes: AppProcess.Interface
     readonly shell: ShellSelect.Interface
+    /** Asks before a command runs, for one that a project wrote. */
+    readonly ask?: (command: string, program: string) => Effect.Effect<void, Error>
   },
 ) {
   return Effect.gen(function* () {
@@ -195,6 +278,7 @@ function evaluateTemplate(
         ? []
         : yield* Effect.gen(function* () {
             const shell = yield* services.shell.resolve({ priority: "config" })
+            if (services.ask) for (const source of sources) yield* services.ask(source, shell)
             return yield* Effect.forEach(
               sources,
               (source) =>
@@ -202,6 +286,8 @@ function evaluateTemplate(
                   .run(
                     ChildProcess.make(shell, ShellSelect.args(shell, source), {
                       cwd: services.location.directory,
+                      env: Rufa.withoutSecrets,
+                      extendEnv: true,
                       stdin: "ignore",
                     }),
                     { combineOutput: true },

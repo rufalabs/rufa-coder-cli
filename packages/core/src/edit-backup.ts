@@ -33,6 +33,9 @@ type State = { readonly bytes?: Uint8Array | null; readonly mode?: number; reado
 
 const ABSENT: State = { bytes: null, stamp: "absent" }
 
+/** Noted for a file that could not be read after the change. No file has this stamp, so undo refuses to write over it. */
+const UNREADABLE = "unreadable"
+
 /** One stored earlier state. `copy` names the file with the bytes; null means that nothing was at the path. */
 interface Entry {
   readonly path: string
@@ -43,7 +46,7 @@ interface Entry {
 interface Record extends Entry {
   readonly at: number
   readonly messageID: SessionMessage.ID
-  /** The stamp that the change left. */
+  /** The stamp that the change left, or `UNREADABLE`. */
   readonly after: string
   /** The stamp from before the change. */
   readonly before: string
@@ -94,7 +97,12 @@ async function save(directory: string, file: string, state: State): Promise<Entr
   await fs.mkdir(directory, { recursive: true, mode: 0o700 })
   if (!state.bytes) return { path: file, copy: null }
   const copy = randomUUID()
-  await fs.writeFile(path.join(directory, copy), state.bytes, { mode: 0o600 })
+  const target = path.join(directory, copy)
+  await fs.writeFile(target, state.bytes, { mode: 0o600 }).catch(async (cause: unknown) => {
+    // Half a copy, on a full disk.
+    await fs.rm(target, { force: true }).catch(() => {})
+    throw cause
+  })
   return { path: file, copy, mode: state.mode }
 }
 
@@ -106,7 +114,7 @@ const load = async (directory: string, entry: Entry): Promise<State> =>
 async function put(file: string, state: State) {
   if (!state.bytes) return fs.rm(file, { force: true })
   await fs.mkdir(path.dirname(file), { recursive: true })
-  await fs.writeFile(file, state.bytes, state.mode === undefined ? undefined : { mode: state.mode })
+  await Environment.replaceFile(file, state.bytes, state.mode)
 }
 
 async function size(directory: string) {
@@ -122,40 +130,92 @@ async function size(directory: string) {
   return sizes.reduce((total, item) => total + item, 0)
 }
 
-/** Runs a change of these files, then keeps what each one held before, when it is different now. */
+/** Finds the write that broke off, whatever wrapped it. */
+function damaged(error: unknown): Environment.Damaged | undefined {
+  for (let item = error, depth = 0; item instanceof Error && depth < 10; item = item.cause, depth++)
+    if (item instanceof Environment.Damaged) return item
+  return undefined
+}
+
+/**
+ * Keeps what each of these files holds, then runs the change. The copies are complete before the change starts: when one
+ * cannot be made, the change does not happen. They go away again when the change left the files as they were.
+ */
 export const keep =
   (targets: ReadonlyArray<Environment.Place>) =>
-  <A, E, R>(change: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+  <A, E, R>(change: Effect.Effect<A, E, R>): Effect.Effect<A, E | Environment.Failed, R> =>
     Effect.gen(function* () {
       const step = yield* Step
       const files = [
         ...new Set(targets.filter((item) => item.environment.id === Environment.localID).map((item) => item.absolute)),
       ]
       if (!step || files.length === 0) return yield* change
+      const directory = folder(step.sessionID)
       const at = Date.now()
-      const before = yield* Effect.promise(() => Promise.all(files.map(look)))
-      return yield* change.pipe(
-        Effect.ensuring(
-          Effect.tryPromise(async () => {
-            const directory = folder(step.sessionID)
-            for (const [index, file] of files.entries()) {
-              const old = before[index]
-              const now = await look(file)
-              if (!old || !now || old.stamp === now.stamp) continue
-              const lost =
-                old.bytes === undefined || (await size(directory)) + (old.bytes?.byteLength ?? 0) > LIMIT_SESSION_BYTES
-              const record: Record = {
-                ...(await save(directory, file, lost ? ABSENT : old)),
-                at,
-                messageID: step.messageID,
-                before: old.stamp,
-                after: now.stamp,
-                ...(lost ? { lost } : {}),
+      const kept: { readonly file: string; readonly old: State; readonly entry: Entry; readonly lost: boolean }[] = []
+      const drop = Effect.promise(async () => {
+        for (const item of kept)
+          if (item.entry.copy) await fs.rm(path.join(directory, item.entry.copy), { force: true }).catch(() => {})
+        // Only when it is empty.
+        await fs.rmdir(directory).catch(() => {})
+      })
+      return yield* Effect.uninterruptibleMask((restore) =>
+        Effect.gen(function* () {
+          yield* Effect.tryPromise({
+            try: async () => {
+              for (const file of files) {
+                const old = await look(file)
+                if (!old) continue
+                const lost =
+                  old.bytes === undefined ||
+                  (old.bytes !== null && (await size(directory)) + old.bytes.byteLength > LIMIT_SESSION_BYTES)
+                // Nothing is lost where nothing was, so that needs no copy.
+                const entry = lost || !old.bytes ? { path: file, copy: null } : await save(directory, file, old)
+                kept.push({ file, old, entry, lost })
               }
-              await fs.appendFile(path.join(directory, LOG), JSON.stringify(record) + "\n", { mode: 0o600 })
-            }
-          }).pipe(Effect.catch((cause) => Effect.logWarning("no copy for undo was kept", { cause }))),
-        ),
+            },
+            catch: (cause) =>
+              new Environment.Failed({
+                path: files[0] ?? directory,
+                cause: new Error(
+                  `Nothing was written, because Rufa Coder could not make its copy for undo in ${directory}: ${Environment.reason(cause)}.`,
+                  { cause },
+                ),
+              }),
+          }).pipe(Effect.tapError(() => drop))
+          return yield* restore(change).pipe(
+            Effect.tapError((error) =>
+              Effect.sync(() => {
+                const broken = damaged(error)
+                const copy = broken && kept.find((item) => item.file === broken.file)?.entry.copy
+                if (copy) broken.copy = path.join(directory, copy)
+              }),
+            ),
+            Effect.ensuring(
+              Effect.tryPromise(async () => {
+                for (const item of kept) {
+                  const now = await look(item.file)
+                  // A file that can no longer be read may be broken, and then this copy is the only good one.
+                  if (item.old.stamp === now?.stamp) {
+                    if (item.entry.copy) await fs.rm(path.join(directory, item.entry.copy), { force: true })
+                    continue
+                  }
+                  const record: Record = {
+                    ...item.entry,
+                    at,
+                    messageID: step.messageID,
+                    before: item.old.stamp,
+                    after: now?.stamp ?? UNREADABLE,
+                    ...(item.lost ? { lost: true } : {}),
+                  }
+                  await fs.mkdir(directory, { recursive: true, mode: 0o700 })
+                  await fs.appendFile(path.join(directory, LOG), JSON.stringify(record) + "\n", { mode: 0o600 })
+                }
+                await fs.rmdir(directory).catch(() => {})
+              }).pipe(Effect.catch((cause) => Effect.logWarning("the change was not noted for undo", { cause }))),
+            ),
+          )
+        }),
       )
     })
 

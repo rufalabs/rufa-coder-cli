@@ -169,10 +169,15 @@ const read = Effect.fnUntraced(function* (client: RufaCoderClient, cwd: string) 
   const agentModel = defaultAgent.model && findModel(models, defaultAgent.model)
   const preferred = defaultResult.data
   // The parallel default read can name a model missing from this list.
-  const defaultModel = agentModel ?? (preferred ? findModel(models, preferred) : models[0])
-  if (!defaultModel) return yield* new ACPError.CatalogNotReadyError({ reason: "models" })
+  const usual = agentModel ?? (preferred ? findModel(models, preferred) : models[0])
+  if (!usual) return yield* new ACPError.CatalogNotReadyError({ reason: "models" })
+  // What a project names counts only in place of a model of the same provider.
+  const suggested =
+    defaultAgent.suggested?.providerID === usual.providerID ? findModel(models, defaultAgent.suggested) : undefined
+  const defaultModel = suggested ?? usual
   const defaultVariant =
-    (agentModel && defaultAgent.model?.variant) ?? defaultModel.variants.find((variant) => variant.id === "default")?.id
+    (suggested ? defaultAgent.suggested?.variant : agentModel && defaultAgent.model?.variant) ??
+    defaultModel.variants.find((variant) => variant.id === "default")?.id
   const commands = commandResult.data.filter((command) => !builtinCommands.has(command.name))
   const commandNames = new Set(commands.map((command) => command.name))
   return {

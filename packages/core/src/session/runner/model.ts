@@ -114,17 +114,28 @@ const layer = Layer.effect(
           yield* identities.token(named).pipe(Effect.mapError((cause) => new Integration.AuthorizationError({ cause })))
         return yield* new ModelUnavailableError({ providerID: session.model.providerID, modelID: session.model.id })
       }
-      const agent = (yield* agents.select(session.agent)).info?.model
-      const preferred = agent && (yield* find(agent))
-      if (preferred) return { info: preferred, variant: agent.variant }
+      const agent = (yield* agents.select(session.agent)).info
+      const usual = yield* unsuggested(session, agent, find)
+      const suggested = Model.suggested(usual?.info, agent?.suggested)
+      const info = agent?.suggested && suggested === agent.suggested ? yield* find(agent.suggested) : undefined
+      if (info) return { info, variant: agent?.suggested?.variant }
+      return usual ?? (yield* new ModelNotSelectedError({ sessionID: session.id }))
+    })
+    /** The model of a session without one of its own, whatever a project's agent names. */
+    const unsuggested = Effect.fnUntraced(function* (
+      session: SessionSchema.Info,
+      agent: Agent.Info | undefined,
+      find: (ref: Model.Ref) => Effect.Effect<Model.Info | undefined>,
+    ) {
+      const preferred = agent?.model && (yield* find(agent.model))
+      if (preferred) return { info: preferred, variant: agent.model?.variant }
       // The server default follows the latest Session used anywhere, so a Session without a model stays on the model
       // its last step ran on instead of moving to a newer default mid-conversation.
       const ran = yield* store.lastModel(session.id)
       const previous = ran && (yield* find(ran))
       if (previous) return { info: previous, variant: ran.variant }
       const info = yield* resolver.fallback()
-      if (info) return { info, variant: undefined }
-      return yield* new ModelNotSelectedError({ sessionID: session.id })
+      return info && { info, variant: undefined }
     })
     return Service.of({
       select,
@@ -151,6 +162,24 @@ const layer = Layer.effect(
     })
   }),
 )
+
+/**
+ * The model that a session is with, also when it names none of its own, so that what a project or the model asks for stays
+ * with its provider. Undefined while there is no model at all.
+ */
+export const refOf = (
+  service: Interface,
+  models: { readonly available: () => Effect.Effect<ReadonlyArray<Model.Info>> },
+  session: SessionSchema.Info,
+) =>
+  session.model
+    ? Effect.succeed(session.model)
+    : service.select(session, models.available).pipe(
+        Effect.map(({ info, variant }) =>
+          Model.Ref.make({ providerID: info.providerID, id: info.id, ...(variant === undefined ? {} : { variant }) }),
+        ),
+        Effect.orElseSucceed(() => undefined),
+      )
 
 export const node = makeLocationNode({
   service: Service,

@@ -251,6 +251,10 @@ const Root = Spec.make(Brand.command, {
       params: {
         yes: Flag.Boolean("yes").pipe(Flag.withDescription("Allow them without a question"), Flag.withDefault(false)),
         no: Flag.Boolean("no").pipe(Flag.withDescription("Do not allow them"), Flag.withDefault(false)),
+        address: Flag.String("address").pipe(
+          Flag.withDescription("With --yes: also connect to this address that the project names (repeat for more)"),
+          Flag.atLeast(0),
+        ),
       },
     }),
     Spec.make("migrate", {

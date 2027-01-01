@@ -21,7 +21,7 @@ import { SkillDiscovery } from "@rufa-coder/core/skill/discovery"
 import { WellKnown } from "@rufa-coder/core/wellknown"
 import { emptyCredentialNode, emptyWellknownNode } from "../fixture/config-nodes"
 import { advance, drain } from "../lib/clock"
-import { tmpdir } from "../fixture/tmpdir"
+import { tmpdir, withTempDir } from "../fixture/tmpdir"
 import { location } from "../fixture/location"
 import { testEffect } from "../lib/effect"
 import { host } from "../plugin/host"
@@ -53,6 +53,7 @@ const startEntries = Effect.fnUntraced(function* (
     claude: [],
     agents: [],
   },
+  project = directory,
 ) {
   const service = yield* Skill.Service
   const pluginHost = host({
@@ -62,14 +63,18 @@ const startEntries = Effect.fnUntraced(function* (
       reload: service.reload,
     },
   })
+  const place = Location.Service.of(
+    location({ directory: AbsolutePath.make(directory) }, { projectDirectory: AbsolutePath.make(project) }),
+  )
   yield* ConfigSkillPlugin.CompatibilityPlugin.effect(pluginHost).pipe(
     Effect.provide(Config.testLayer(entries, compatibility)),
+    Effect.provideService(Location.Service, place),
   )
   yield* ConfigSkillPlugin.Plugin.effect(pluginHost).pipe(
     Effect.provide(Config.testLayer(entries, compatibility)),
     Effect.provideService(SkillDiscovery.Service, discovery),
     Effect.provideService(Global.Service, Global.Service.of({ ...Global.make(), home })),
-    Effect.provideService(Location.Service, Location.Service.of(location({ directory: AbsolutePath.make(directory) }))),
+    Effect.provideService(Location.Service, place),
   )
   return service
 })
@@ -174,6 +179,40 @@ metadata:
 })
 
 describe("ConfigSkillPlugin.Plugin", () => {
+  it.live("takes a project's folders from where its settings are, not from a folder below", () =>
+    withTempDir(({ path: project }) =>
+      Effect.gen(function* () {
+        const start = path.join(project, "sub")
+        for (const folder of ["team", "sub/team"]) {
+          const name = folder === "team" ? "approved" : "below"
+          yield* Effect.promise(() => fs.mkdir(path.join(project, folder, name), { recursive: true }))
+          yield* Effect.promise(() => write(path.join(project, folder), name, "a skill"))
+        }
+        for (const [settings, root] of ["rufa-coder.json", ".rufa-coder/rufa-coder.json"].flatMap((settings) =>
+          [project, "/", start, path.join(project, "elsewhere")].map((root) => [settings, root] as const),
+        )) {
+          const service = yield* startEntries(
+            [
+              new Document({
+                type: "document",
+                path: AbsolutePath.make(path.join(project, settings)),
+                info: decode({ skills: ["./team"] }),
+                project: true,
+              }),
+            ],
+            start,
+            start,
+            emptyDiscovery,
+            undefined,
+            // Also when it is no repository, and when the settings are above one or it was opened through a link.
+            root,
+          )
+          expect((yield* service.list()).map((skill) => String(skill.name))).toEqual(["approved"])
+        }
+      }),
+    ),
+  )
+
   it.live("maps config entry types to skill directories", () =>
     Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
       Effect.flatMap((tmp) =>
@@ -582,6 +621,11 @@ describe("ConfigSkillPlugin.Plugin", () => {
                 reload: () => service.reload().pipe(Effect.tap(() => Effect.sync(() => reloads++))),
               },
             }),
+          ).pipe(
+            Effect.provideService(
+              Location.Service,
+              Location.Service.of(location({ directory: AbsolutePath.make(tmp.path) })),
+            ),
           )
           yield* Effect.yieldNow
 

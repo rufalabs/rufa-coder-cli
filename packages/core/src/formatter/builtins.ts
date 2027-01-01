@@ -4,13 +4,18 @@ import { isRecord } from "@rufa-coder/util/record"
 import { FSUtil } from "@rufa-coder/util/fs-util"
 import { Npm } from "@rufa-coder/util/npm"
 import { AppProcess } from "@rufa-coder/util/process"
-import { which } from "../util/which.js"
+import { TrustedExecutable } from "@rufa-coder/util/trusted-executable"
 
 export interface Info {
   readonly name: string
   readonly environment?: Record<string, string>
   readonly extensions: readonly string[]
   readonly enabled: Effect.Effect<string[] | false>
+  /**
+   * It is a program of the project, or runs code that the project's own settings for it name, such as a plugin. It starts
+   * only when the user's settings name it: `"formatter": true` is not enough.
+   */
+  readonly ofProject?: true
 }
 
 // Prettier and Biome format the same web languages.
@@ -52,7 +57,8 @@ export function make(input: {
   readonly bin: string
 }) {
   const disabled = false as const
-  const findExecutable = (name: string) => which(name, undefined, input.bin)
+  const findExecutable = (name: string) =>
+    TrustedExecutable.find(name, [input.directory, input.worktree], input.bin) ?? null
   const findUp = (target: string) => input.fs.findUp(target, input.directory, input.worktree)
   const readText = (file: string) => input.fs.readFileString(file).pipe(Effect.orElseSucceed(() => ""))
   const commandOutput = (command: string[]) =>
@@ -60,6 +66,7 @@ export function make(input: {
       .run(
         ChildProcess.make(command[0], command.slice(1), {
           cwd: input.directory,
+          env: TrustedExecutable.environment([input.directory, input.worktree]),
           extendEnv: true,
           stdin: "ignore",
         }),
@@ -68,15 +75,18 @@ export function make(input: {
 
   const gofmt = executable("gofmt", [".go"], ["-w", "$FILE"], findExecutable)
 
-  const mix = executable(
-    "mix",
-    [".ex", ".exs", ".eex", ".heex", ".leex", ".neex", ".sface"],
-    ["format", "$FILE"],
-    findExecutable,
+  const mix = ofProject(
+    executable(
+      "mix",
+      [".ex", ".exs", ".eex", ".heex", ".leex", ".neex", ".sface"],
+      ["format", "$FILE"],
+      findExecutable,
+    ),
   )
 
   const prettier: Info = {
     name: "prettier",
+    ofProject: true,
     environment: { BUN_BE_BUN: "1" },
     extensions: WEB_EXTENSIONS,
     enabled: Effect.gen(function* () {
@@ -91,6 +101,7 @@ export function make(input: {
 
   const oxfmt: Info = {
     name: "oxfmt",
+    ofProject: true,
     environment: { BUN_BE_BUN: "1" },
     extensions: [".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"],
     enabled: Effect.gen(function* () {
@@ -105,6 +116,7 @@ export function make(input: {
 
   const biome: Info = {
     name: "biome",
+    ofProject: true,
     environment: { BUN_BE_BUN: "1" },
     extensions: WEB_EXTENSIONS,
     enabled: Effect.gen(function* () {
@@ -165,6 +177,7 @@ export function make(input: {
 
   const uv: Info = {
     name: "uv",
+    ofProject: true,
     extensions: [".py", ".pyi"],
     enabled: Effect.gen(function* () {
       const bin = findExecutable("uv")
@@ -174,8 +187,12 @@ export function make(input: {
     }),
   }
 
-  const rubocop = executable("rubocop", [".rb", ".rake", ".gemspec", ".ru"], ["--autocorrect", "$FILE"], findExecutable)
-  const standardrb = executable("standardrb", [".rb", ".rake", ".gemspec", ".ru"], ["--fix", "$FILE"], findExecutable)
+  const rubocop = ofProject(
+    executable("rubocop", [".rb", ".rake", ".gemspec", ".ru"], ["--autocorrect", "$FILE"], findExecutable),
+  )
+  const standardrb = ofProject(
+    executable("standardrb", [".rb", ".rake", ".gemspec", ".ru"], ["--fix", "$FILE"], findExecutable),
+  )
   const htmlbeautifier = executable("htmlbeautifier", [".erb", ".html.erb"], ["$FILE"], findExecutable)
   const dart = executable("dart", [".dart"], ["format", "$FILE"], findExecutable)
 
@@ -194,10 +211,11 @@ export function make(input: {
   const gleam = executable("gleam", [".gleam"], ["format", "$FILE"], findExecutable)
   const shfmt = executable("shfmt", [".sh", ".bash"], ["-w", "$FILE"], findExecutable)
   const nixfmt = executable("nixfmt", [".nix"], ["$FILE"], findExecutable)
-  const rustfmt = executable("rustfmt", [".rs"], ["$FILE"], findExecutable)
+  const rustfmt = ofProject(executable("rustfmt", [".rs"], ["$FILE"], findExecutable))
 
   const pint: Info = {
     name: "pint",
+    ofProject: true,
     extensions: [".php"],
     enabled: Effect.gen(function* () {
       for (const file of yield* findUp("composer.json")) {
@@ -211,7 +229,9 @@ export function make(input: {
   }
 
   const ormolu = executable("ormolu", [".hs"], ["-i", "$FILE"], findExecutable)
-  const cljfmt = executable("cljfmt", [".clj", ".cljs", ".cljc", ".edn"], ["fix", "--quiet", "$FILE"], findExecutable)
+  const cljfmt = ofProject(
+    executable("cljfmt", [".clj", ".cljs", ".cljc", ".edn"], ["fix", "--quiet", "$FILE"], findExecutable),
+  )
   const dfmt = executable("dfmt", [".d"], ["-i", "$FILE"], findExecutable)
 
   return [
@@ -243,6 +263,8 @@ export function make(input: {
     dfmt,
   ] satisfies Info[]
 }
+
+const ofProject = (info: Info): Info => ({ ...info, ofProject: true })
 
 function executable(
   name: string,

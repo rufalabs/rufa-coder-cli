@@ -82,6 +82,7 @@ const pluginSupervisor = (captured: Ref.Ref<CodeModeAgents.Implementation | unde
       Job.node,
       Location.node,
       Model.node,
+      SessionRunnerModel.node,
       Permission.node,
       PluginHooks.node,
       Session.node,

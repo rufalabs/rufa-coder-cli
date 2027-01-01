@@ -6,9 +6,7 @@ import { FSUtil } from "@rufa-coder/util/fs-util"
 import { Global } from "@rufa-coder/util/global"
 import { Hash } from "@rufa-coder/util/hash"
 import { Patch } from "@rufa-coder/util/patch"
-import { collectStream } from "@rufa-coder/util/process"
 import { Cache, Duration, Effect, Exit, Option, Result } from "effect"
-import { ChildProcess } from "effect/process"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { Environment } from "../environment/index.js"
@@ -32,8 +30,6 @@ const SESSION_CACHE_CAPACITY = 256
 const RESOLVE_TIMEOUT = Duration.seconds(2)
 const FAILURE_TTL = Duration.seconds(30)
 const MAX_CANDIDATES = 32
-const REMOTE_STDOUT_BYTES = 16 * 1024
-const CACHED_ID_MAX_BYTES = 256
 
 const TOOL = {
   edit: "edit" satisfies typeof EditTool.name,
@@ -237,72 +233,8 @@ const messageKey = (message: SessionHookMessage.RequestMessage | undefined): str
   return `${message.id ?? ""}|${message.role}|${message.content.length}|${tail}`
 }
 
-const runRemoteGit = (
-  environment: Environment.Interface,
-  directory: string,
-  args: ReadonlyArray<string>,
-): Effect.Effect<Option.Option<{ readonly exitCode: number; readonly stdout: string }>> =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const handle = yield* environment.spawner.spawn(
-        ChildProcess.make("git", ["-C", directory, ...args], {
-          extendEnv: true,
-          stdin: "ignore",
-        }),
-      )
-      const [stdout, exitCode] = yield* Effect.all(
-        [
-          collectStream(handle.stdout, REMOTE_STDOUT_BYTES).pipe(
-            Effect.map((collected) => collected.buffer.toString("utf8")),
-          ),
-          handle.exitCode,
-        ],
-        { concurrency: "unbounded" },
-      )
-      return { exitCode: Number(exitCode), stdout }
-    }),
-  ).pipe(
-    Effect.timeoutOption(RESOLVE_TIMEOUT),
-    Effect.catchCause(() => Effect.succeed(Option.none())),
-  )
-
-// Matches Project.resolve precedence: origin remote -> `<commonDir>/rufa-coder` -> root commit.
-const remoteGitProject = Effect.fnUntraced(function* (environment: Environment.Interface, directory: string) {
-  const remote = yield* runRemoteGit(environment, directory, ["remote", "get-url", "origin"])
-  if (Option.isNone(remote)) return miss(false)
-  if (remote.value.exitCode === 0) {
-    const id = Project.remoteID(remote.value.stdout)
-    if (id) return hit(id)
-  }
-  if (remote.value.exitCode === 128) return miss(true)
-
-  const common = yield* runRemoteGit(environment, directory, ["rev-parse", "--git-common-dir"])
-  if (Option.isNone(common)) return miss(false)
-  if (common.value.exitCode === 128) return miss(true)
-  if (common.value.exitCode === 0) {
-    const rawCommon = common.value.stdout.trim()
-    if (rawCommon) {
-      const rufaCoderFile = environment.path.join(environment.path.resolve(directory, rawCommon), Brand.app)
-      const cached = yield* environment.files.read(rufaCoderFile, { offset: 0, length: CACHED_ID_MAX_BYTES }).pipe(
-        Effect.map((result) => Project.cachedID(new TextDecoder().decode(result.bytes))),
-        Effect.timeoutOption(RESOLVE_TIMEOUT),
-        Effect.map(Option.getOrUndefined),
-        Effect.catchCause(() => Effect.succeed(undefined)),
-      )
-      if (cached) return hit(cached)
-    }
-  }
-
-  const roots = yield* runRemoteGit(environment, directory, ["rev-list", "--max-parents=0", "HEAD"])
-  if (Option.isNone(roots)) return miss(false)
-  if (roots.value.exitCode !== 0) return miss(true)
-  const root = roots.value.stdout
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .toSorted()[0]
-  return root ? hit(Project.ID.make(root)) : miss(true)
-})
+/** Git is not started on another computer: its settings there could name a program. */
+const remoteGitProject = (_environment: Environment.Interface, _directory: string) => Effect.succeed(miss(true))
 
 export interface Resolver {
   readonly resolve: (

@@ -94,7 +94,7 @@ export const Plugin = {
           name,
           options: { codemode: false },
           description:
-            "Search file contents using ripgrep's regular expression syntax or literal text matching. Use it to locate specific code, symbols, or text patterns, and narrow searches with `path` or `include`. Returns matching file paths, line numbers, and line previews.",
+            "Search file contents using ripgrep's regular expression syntax or literal text matching. Use it to locate specific code, symbols, or text patterns, and narrow searches with `path` or `include`. Files that need the user's permission to be read, such as `.env`, are left out of a directory search. Returns matching file paths, line numbers, and line previews.",
           input: Input,
           output: Output,
           execute: (input, context) =>
@@ -119,6 +119,8 @@ export const Plugin = {
               const root = target.absolute
               const type = yield* ToolSearch.pathType(target.environment.files, root, input.path ?? ".")
               const cwd = type === "directory" ? root : path.dirname(root)
+              // One file that asks before it is read asks here as well. Of a directory such files are left out.
+              if (type === "file") yield* access.authorizeContent(target, context)
               const result = yield* ToolSearch.bounded(input.limit ?? FileSystem.DEFAULT_SEARCH_LIMIT, (limit) =>
                 ripgrep.grep({
                   environment: target.environment,
@@ -131,16 +133,34 @@ export const Plugin = {
                   limit,
                 }),
               )
+              const files = yield* Effect.forEach(
+                type === "file" ? [] : [...new Set(result.items.map((match) => match.entry.path))],
+                (file) =>
+                  Effect.map(
+                    access.resolve({ path: path.resolve(cwd, file), kind: "file", base: target }),
+                    (found) => ({ file, found }),
+                  ),
+              )
+              const hidden = new Set<string>()
+              if (
+                !(yield* access.readable(
+                  files.map((item) => item.found),
+                  context,
+                ))
+              )
+                for (const item of files) if (!(yield* access.readable([item.found], context))) hidden.add(item.file)
               return {
-                matches: result.items.map((match) =>
-                  FileSystem.Match.make({
-                    ...match,
-                    entry: FileSystem.Entry.make({
-                      ...match.entry,
-                      path: RelativePath.make(path.relative(location.directory, path.resolve(cwd, match.entry.path))),
+                matches: result.items
+                  .filter((match) => !hidden.has(match.entry.path))
+                  .map((match) =>
+                    FileSystem.Match.make({
+                      ...match,
+                      entry: FileSystem.Entry.make({
+                        ...match.entry,
+                        path: RelativePath.make(path.relative(location.directory, path.resolve(cwd, match.entry.path))),
+                      }),
                     }),
-                  }),
-                ),
+                  ),
                 truncated: result.truncated,
                 maxBytes: Config.latest(yield* config.entries(), "tool_output")?.max_bytes,
               }

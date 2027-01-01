@@ -1,3 +1,4 @@
+import { Rufa } from "@rufa-coder/util/rufa"
 import type { CliRenderer } from "@opentui/core"
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
 import { readFile, rm, writeFile } from "node:fs/promises"
@@ -24,6 +25,7 @@ export async function openEditor(input: { value: string; renderer: CliRenderer; 
         cwd: input.cwd && existsSync(input.cwd) ? input.cwd : process.cwd(),
         stdio: [input.stdin ?? "inherit", "inherit", "inherit"],
         shell: process.platform === "win32",
+        env: { ...process.env, ...Rufa.withoutSecrets },
       })
       child.on("error", reject)
       child.on("exit", (code, signal) => {

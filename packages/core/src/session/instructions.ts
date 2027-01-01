@@ -13,6 +13,7 @@ import type { FileAccess } from "../file-access.js"
 import { InstructionDiscovery } from "../instruction-discovery.js"
 import { Instructions } from "../instructions/index.js"
 import { Location } from "../location.js"
+import { ProjectFile } from "../project-file.js"
 import { SessionEvent } from "./event.js"
 import { MessageDecodeError } from "./error.js"
 import { SessionHistory } from "./history.js"
@@ -77,19 +78,30 @@ export const readFile = (
 
 /** Reads candidate paths in priority order; returns the first found file, `unavailable`, or `undefined`. */
 const readFirst = (
-  environment: Pick<Environment.Interface, "files" | "available">,
+  environment: Pick<Environment.Interface, "files" | "path" | "available">,
   targets: ReadonlyArray<string>,
   formatPath: (filepath: string) => string = (filepath) => filepath,
+  root?: string,
 ): Effect.Effect<InstructionDiscovery.File | Instructions.Unavailable | undefined> =>
-  Effect.forEach(targets, (target) => readFile(environment, target, formatPath(target)), {
-    concurrency: "unbounded",
-  }).pipe(Effect.map((outcomes) => outcomes.find((outcome) => outcome !== undefined)))
+  Effect.forEach(
+    targets,
+    (target) =>
+      !environment.available
+        ? Effect.undefined
+        : Effect.flatMap(
+            ProjectFile.usable(environment, target, root ?? environment.path.dirname(target)),
+            (allowed) => (allowed ? readFile(environment, target, formatPath(target)) : Effect.undefined),
+          ),
+    { concurrency: "unbounded" },
+  ).pipe(Effect.map((outcomes) => outcomes.find((outcome) => outcome !== undefined)))
 
 /** Walks upward through `environment.files`, picking the highest-priority instruction file per directory. */
 export const discoverUp = Effect.fn("SessionInstructions.discoverUp")(function* (options: {
   readonly environment: Pick<Environment.Interface, "files" | "path" | "available">
   readonly start: string
   readonly stop?: string
+  /** The project; a link in it is followed only as `ProjectFile.usable` says. */
+  readonly root?: string
   readonly names: ReadonlyArray<string>
   readonly exclude?: ReadonlySet<string>
   readonly formatPath?: (filepath: string) => string
@@ -103,6 +115,7 @@ export const discoverUp = Effect.fn("SessionInstructions.discoverUp")(function* 
           .map((name) => options.environment.path.join(dir, name))
           .filter((target) => !options.exclude?.has(target)),
         options.formatPath,
+        options.root,
       ),
     { concurrency: "unbounded" },
   )
@@ -223,7 +236,8 @@ const layer = Layer.effect(
           })
           .filter((targets) => targets.length > 0)
         if (pending.length === 0) return
-        const outcomes = yield* Effect.forEach(pending, (targets) => readFirst(targetEnv, targets, format), {
+        const project = targetEnv.id === environment.id ? root : undefined
+        const outcomes = yield* Effect.forEach(pending, (targets) => readFirst(targetEnv, targets, format, project), {
           concurrency: "unbounded",
         })
         const found = outcomes.filter(

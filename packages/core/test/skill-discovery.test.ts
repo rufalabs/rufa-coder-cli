@@ -53,6 +53,46 @@ const fixture = Effect.gen(function* () {
 })
 
 describe("SkillDiscovery.pull", () => {
+  it.live("fetches nothing from another computer without https", () =>
+    Effect.gen(function* () {
+      const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir()))
+      const asked: string[] = []
+      const proxy = yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          Bun.serve({
+            port: 0,
+            hostname: "127.0.0.1",
+            fetch(request) {
+              asked.push(request.url)
+              return Response.json({ skills: [] })
+            },
+          }),
+        ),
+        (server) => Effect.promise(() => server.stop(true)),
+      )
+      const before = process.env.http_proxy
+      process.env.http_proxy = `http://127.0.0.1:${proxy.port}`
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          if (before === undefined) delete process.env.http_proxy
+          else process.env.http_proxy = before
+        }),
+      )
+      const discovery = yield* SkillDiscovery.Service.pipe(
+        Effect.provide(
+          AppNodeBuilder.build(SkillDiscovery.node, [Global.node.replace(Global.layerWith({ cache: tmp.path }))]),
+        ),
+      )
+      for (const url of [
+        "http://skills.example.com/",
+        "http://127.0.0.1.example.com/",
+        "http://localhost.example.com/",
+      ])
+        expect(yield* discovery.pull(url)).toEqual([])
+      expect(asked).toEqual([])
+    }),
+  )
+
   for (const input of [
     {
       name: "rejects skill name traversal without fetching files",

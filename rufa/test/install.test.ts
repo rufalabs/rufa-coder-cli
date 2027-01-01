@@ -1,7 +1,9 @@
 import { afterAll, describe, expect, test } from "bun:test"
-import { createHash } from "node:crypto"
+import { createHash, randomBytes } from "node:crypto"
 import { existsSync } from "node:fs"
 import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises"
+import { createServer } from "node:http"
+import type { AddressInfo } from "node:net"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { archiveName, pack } from "../pack"
@@ -161,6 +163,19 @@ test("the installer never asks for more rights and never touches a protection of
   }
 })
 
+test("works where SHELL is not set, as in a container", async () => {
+  await using server = serve(await release("1.2.3", await fakeBuild("1.2.3")))
+  const home = await mkdtemp(path.join(temporary, "home-"))
+  const child = Bun.spawn([Bun.which("dash") ?? "sh", installer], {
+    env: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", HOME: home, TMPDIR: temporary, RUFA_CODER_DOWNLOADS: server.url },
+    stdout: "pipe",
+    stderr: "pipe",
+  })
+  expect(await new Response(child.stderr).text()).toBe("")
+  expect(await child.exited).toBe(0)
+  expect(existsSync(path.join(home, ".local/bin/rufa"))).toBe(true)
+})
+
 test("installs a file from the disk only with its checksum", async () => {
   const data = await pack(await fakeBuild("3.0.0"))
   const file = path.join(temporary, "any name.tar.gz")
@@ -192,6 +207,246 @@ test("a download that stops half-way installs nothing, and nothing comes over pl
   const script = await readFile(installer, "utf8")
   expect(script.trimEnd().endsWith('main "$@"')).toBe(true)
 }, 30_000)
+
+/** A mirror on a bad line. `send` says how many bytes of the archive an answer gives, and what happens then. */
+function badLine(
+  files: Record<string, string | Uint8Array>,
+  send: (turn: number) => { readonly bytes: number; readonly then: "break" | "stall"; readonly every?: number },
+  more: { readonly ranges?: boolean; readonly length?: boolean; readonly redirect?: boolean } = {},
+) {
+  const from: number[] = []
+  const server = createServer((request, response) => {
+    const name = request.url!.slice(1).replace(/^moved\//, "")
+    if (more.redirect && !request.url!.startsWith("/moved/")) {
+      // With a text of its own, whose length is not the one of the file.
+      const text = "It is over there."
+      return void response.writeHead(302, { location: `/moved/${name}`, "content-length": text.length }).end(text)
+    }
+    const data = Buffer.from(files[name] ?? "")
+    if (files[name] === undefined) return void response.writeHead(404).end()
+    const length = more.length === false ? {} : { "content-length": data.length }
+    if (request.method === "HEAD" || !name.endsWith(".tar.gz")) return void response.writeHead(200, length).end(data)
+    const asked = Number(/^bytes=(\d+)-/.exec(request.headers.range ?? "")?.[1] ?? 0)
+    from.push(asked)
+    const start = more.ranges === false ? 0 : asked
+    if (start >= data.length) return void response.writeHead(416).end()
+    const { bytes, then, every } = send(from.length)
+    response.writeHead(start > 0 ? 206 : 200, {
+      ...(more.length === false ? {} : { "content-length": data.length - start }),
+      ...(start > 0 ? { "content-range": `bytes ${start}-${data.length - 1}/${data.length}` } : {}),
+    })
+    const end = Math.min(data.length, start + bytes)
+    const step = every === undefined ? end - start : Math.ceil((end - start) / every)
+    const next = (at: number) => {
+      if (response.destroyed) return
+      if (at < end)
+        return void response.write(data.subarray(at, at + step), () => setTimeout(next, every ? 1_000 : 50, at + step))
+      if (end === data.length) return void response.end()
+      if (then === "break") response.destroy()
+    }
+    next(start)
+  })
+  return new Promise<{ url: string; from: number[]; [Symbol.asyncDispose]: () => Promise<void> }>((resolve) =>
+    server.listen(0, "127.0.0.1", () =>
+      resolve({
+        url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+        from,
+        [Symbol.asyncDispose]: async () => {
+          server.closeAllConnections()
+          await new Promise((done) => server.close(done))
+        },
+      }),
+    ),
+  )
+}
+
+/** A release whose archive is a few megabytes, since bytes that cannot be packed smaller are in it. */
+async function large(version: string) {
+  const directory = await fakeBuild(version)
+  await writeFile(path.join(directory, "LICENSE"), randomBytes(3_000_000))
+  const files = await release(version, directory)
+  const size = (Object.entries(files).find(([name]) => name.endsWith(".tar.gz"))![1] as Uint8Array).length
+  return { files, size }
+}
+
+for (const shell of ["sh", "dash", "bash"].filter((name) => Bun.which(name)))
+  test(`${shell}: goes on where a broken connection stopped, and checks the whole file`, async () => {
+    const { files, size } = await large("1.2.3")
+    await using server = await badLine(files, (turn) => ({ bytes: turn < 3 ? 1_000_000 : size, then: "break" }))
+    const result = await install(server.url, { shell })
+    expect(result.stderr).toBe("")
+    expect(result.code).toBe(0)
+    expect(server.from).toEqual([0, 1_000_000, 2_000_000])
+    expect(result.stdout).toContain("(3 MB).\nOn a slow connection this can take several minutes.")
+    expect(run(path.join(result.bin, "rufa")).stdout).toBe("rufa-coder v1.2.3\n")
+    // What was put together from parts is still checked.
+    const changed = { ...files }
+    for (const name of Object.keys(files))
+      if (name.endsWith(".tar.gz")) {
+        const data = Uint8Array.from(files[name] as Uint8Array)
+        data[1_500_000]! ^= 1
+        changed[name] = data
+      }
+    await using bad = await badLine(changed, () => ({ bytes: 1_000_000, then: "break" }))
+    const refused = await install(bad.url, { shell })
+    expect(refused.stderr).toContain("damaged or was changed")
+    expect(existsSync(path.join(refused.home, ".local"))).toBe(false)
+  }, 60_000)
+
+test("a server that cannot go on in the middle, or does not say the size, works too", async () => {
+  const { files, size } = await large("1.2.3")
+  await using whole = await badLine(files, (turn) => ({ bytes: turn === 1 ? 1_000_000 : size, then: "break" }), {
+    ranges: false,
+  })
+  const first = await install(whole.url)
+  expect(first.stderr).toBe("")
+  expect(first.code).toBe(0)
+  await using unknown = await badLine(files, () => ({ bytes: size, then: "break" }), { length: false })
+  const second = await install(unknown.url)
+  expect(second.code).toBe(0)
+  expect(second.stdout).toContain("(about 100 MB)")
+}, 60_000)
+
+test("goes on through a redirect, with and without a size, and a server that names a wrong size does not make it loop", async () => {
+  const { files, size } = await large("1.2.3")
+  await using moved = await badLine(files, (turn) => ({ bytes: turn < 3 ? 1_000_000 : size, then: "break" }), {
+    redirect: true,
+  })
+  const first = await install(moved.url)
+  expect(first.stderr).toBe("")
+  expect(first.code).toBe(0)
+  expect(first.stdout).toContain("(3 MB).")
+  expect(moved.from).toEqual([0, 1_000_000, 2_000_000])
+  await using unknown = await badLine(files, () => ({ bytes: size, then: "break" }), { redirect: true, length: false })
+  const second = await install(unknown.url)
+  expect(second.stderr).toBe("")
+  expect(second.code).toBe(0)
+  expect(unknown.from.length).toBe(1)
+  // The size of an older file, as a cache in between could still give it.
+  let asked = 0
+  await using old = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch(request) {
+      const name = new URL(request.url).pathname.slice(1)
+      if (request.method === "HEAD") return new Response(null, { headers: { "content-length": "1000" } })
+      if (name.endsWith(".tar.gz")) asked++
+      return new Response(files[name])
+    },
+  })
+  const third = await install(`http://127.0.0.1:${old.port}`)
+  expect(third.stderr).toBe("")
+  expect(third.code).toBe(0)
+  expect(asked).toBeLessThan(4)
+}, 60_000)
+
+test("says that it cannot be downloaded when the server has it closed, not that the connection is bad", async () => {
+  const files = await release("1.2.3", await fakeBuild("1.2.3"))
+  const closed = "it cannot be downloaded at the moment. Your internet connection is fine."
+  for (const status of [404, 503]) {
+    // All of it is closed, or only the archive.
+    for (const open of [[], ["latest", "v1.2.3/SHA256SUMS"]]) {
+      await using server = Bun.serve({
+        port: 0,
+        hostname: "127.0.0.1",
+        fetch(request) {
+          const name = new URL(request.url).pathname.slice(1)
+          return open.includes(name) ? new Response(files[name]) : new Response("Rufa Coder is paused.", { status })
+        },
+      })
+      const result = await install(`http://127.0.0.1:${server.port}`)
+      expect(result.code).toBe(1)
+      expect(result.stderr).toContain(closed)
+      expect(result.stderr).not.toContain("Check your internet")
+      expect(existsSync(path.join(result.home, ".local"))).toBe(false)
+    }
+  }
+  const offline = await install("http://127.0.0.1:9", { env: { RUFA_CODER_VERSION: "1.2.3" } })
+  expect(offline.stderr).toContain("does not answer. Check your internet connection")
+}, 60_000)
+
+test("gives up with a clear reason when nothing arrives or the line always breaks, and leaves nothing behind", async () => {
+  const { files } = await large("1.2.3")
+  const home = await mkdtemp(path.join(temporary, "home-"))
+  const env = { RUFA_CODER_PATIENCE: "3", TMPDIR: await mkdtemp(path.join(temporary, "tmp-")) }
+  await using stalled = await badLine(files, () => ({ bytes: 500_000, then: "stall" }))
+  const result = await install(stalled.url, { home, env })
+  expect(result.code).toBe(1)
+  expect(result.stderr).toContain("the download stopped: nothing arrived for 3 seconds. Check your internet connection")
+  await using broken = await badLine(files, () => ({ bytes: 1_000, then: "break" }))
+  const often = await install(broken.url, { home, env: { ...env, RUFA_CODER_PATIENCE: "20" } })
+  expect(often.stderr).toContain("the connection broke 10 times")
+  expect(existsSync(path.join(home, ".local"))).toBe(false)
+  expect(await readdir(env.TMPDIR)).toEqual([])
+}, 90_000)
+
+test("shows how far it is: a line every ten seconds in a script, one line that changes in a terminal", async () => {
+  const { files, size } = await large("1.2.3")
+  await using slow = await badLine(files, () => ({ bytes: size, then: "break", every: 13 }))
+  const script = install(slow.url)
+  const home = await mkdtemp(path.join(temporary, "home-"))
+  const python = [
+    "import os,pty,sys",
+    "pid,fd=pty.fork()",
+    `if pid==0: os.execvp("sh",["sh","-c","cat '${installer}' | sh"])`,
+    "while True:",
+    "  try: data=os.read(fd,4096)",
+    "  except OSError: break",
+    "  if not data: break",
+    "  os.write(1,data)",
+    "sys.exit(os.waitpid(pid,0)[1]>>8)",
+  ].join("\n")
+  const terminal = Bun.spawn(["python3", "-I", "-c", python], {
+    env: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", HOME: home, TMPDIR: temporary, RUFA_CODER_DOWNLOADS: slow.url },
+    stdin: "ignore",
+    stdout: "pipe",
+  })
+  const shown = await new Response(terminal.stdout).text()
+  const result = await script
+  expect(result.code).toBe(0)
+  expect(result.stdout).toMatch(/\n  [12] of 3 MB \(\d+%\)\n/)
+  expect(result.stdout).not.toContain("\r")
+  expect(await terminal.exited).toBe(0)
+  expect(new Set(shown.match(/\r  \d of 3 MB \(\d+%\)/g)).size).toBeGreaterThan(5)
+  expect(shown).toContain("\r  3 of 3 MB (100%)")
+  expect(existsSync(path.join(home, ".local/bin/rufa"))).toBe(true)
+}, 60_000)
+
+for (const way of ["a signal", "Ctrl+C in a terminal"])
+  test(`stopping it ends the download and leaves nothing behind: ${way}`, async () => {
+    const { files } = await large("1.2.3")
+    await using slow = await badLine(files, () => ({ bytes: 500_000, then: "stall" }))
+    const folder = await mkdtemp(path.join(temporary, "tmp-"))
+    const home = await mkdtemp(path.join(temporary, "home-"))
+    const typed = [
+      "import os,pty,sys,time",
+      "pid,fd=pty.fork()",
+      `if pid==0: os.execvp("sh",["sh","-c","cat '${installer}' | sh"])`,
+      "time.sleep(4)",
+      "os.write(fd,b'\\x03')",
+      // A Mac does not end a program before somebody has read what it wrote.
+      "while True:",
+      "  try:",
+      "    if not os.read(fd,4096): break",
+      "  except OSError: break",
+      "sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid,0)[1]) % 256)",
+    ].join("\n")
+    const signal = way === "a signal"
+    const child = Bun.spawn(signal ? ["sh", installer] : ["python3", "-I", "-c", typed], {
+      env: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", HOME: home, TMPDIR: folder, RUFA_CODER_DOWNLOADS: slow.url },
+      stdout: "ignore",
+      stderr: "ignore",
+    })
+    while (slow.from.length === 0) await Bun.sleep(50)
+    await Bun.sleep(1_500)
+    if (signal) child.kill("SIGTERM")
+    // 130 from the script, or the end by the signal itself.
+    expect(signal ? [143] : [130, 254]).toContain(await child.exited)
+    await Bun.sleep(300)
+    expect(await readdir(folder)).toEqual([])
+    expect(existsSync(path.join(home, ".local"))).toBe(false)
+    expect(Bun.spawnSync(["pgrep", "-f", slow.url]).stdout.toString()).toBe("")
+  }, 30_000)
 
 test("a tampered archive is refused and nothing is installed", async () => {
   const files = await release("1.2.3", await fakeBuild("1.2.3"))

@@ -6,8 +6,10 @@
  */
 export * as EditTool from "./edit.js"
 
+import { isUtf8 } from "node:buffer"
 import type { Context } from "@rufa-coder/plugin/effect/plugin"
 import { ToolFailure } from "@rufa-coder/ai/effect"
+import { Bom } from "@rufa-coder/util/bom"
 import { Effect, Schema } from "effect"
 import { Flag } from "../../flag.js"
 import { toolFailure } from "../runtime.js"
@@ -397,6 +399,7 @@ export const Plugin = {
   effect: Effect.fn("EditTool.Plugin")(function* (ctx: Context) {
     const fileMutation = yield* FileMutation.Service
     const fileWrite = yield* FileWrite.Service
+    const access = yield* FileAccess.Service
     const permission = yield* Permission.Service
     const flags = yield* Flag.Service
 
@@ -431,104 +434,111 @@ export const Plugin = {
                 })
               }
 
-              const target = yield* fileWrite.target(input.path, context)
-
-              const original = yield* FileMutation.readEditableText(target.environment.files, target.absolute).pipe(
-                Effect.catchTag("Environment.NotFound", () =>
-                  Effect.fail(new ToolFailure({ message: `File not found: ${input.path}` })),
-                ),
-                Effect.catchTag("FileMutation.InvalidUtf8Error", (error) =>
-                  Effect.fail(new ToolFailure({ message: `Unable to edit ${input.path}: ${error.message}` })),
-                ),
-                Effect.catchTag("Environment.WrongKind", (error) =>
-                  error.actual === "directory"
-                    ? Effect.fail(new ToolFailure({ message: `Path is a directory, not a file: ${input.path}` }))
-                    : Effect.fail(new ToolFailure({ message: `Unable to edit ${input.path}`, error })),
-                ),
-              )
-              const source = original.text
-              // Strings that differ only in \r ask to change line endings themselves, so they apply to the exact
-              // bytes. Every other edit matches the LF view Read shows the model and keeps the file's endings.
-              const endingsOnly = input.oldString.replaceAll("\r", "") === input.newString.replaceAll("\r", "")
-              const { matches, replace } = endingsOnly
-                ? { matches: findOccurrences(source, input.oldString), replace: () => input.newString }
-                : matchView(source, input.oldString, input.newString)
-              const replacements = matches.length
-              const selected = input.replaceAll === true ? matches : matches.slice(0, 1)
-              const replaced = [
-                ...selected.flatMap((match, index) => [
-                  source.slice(selected[index - 1]?.end ?? 0, match.start),
-                  replace(match),
-                ]),
-                source.slice(selected.at(-1)?.end ?? 0),
-              ].join("")
-              const preview =
-                replacements > 0 && (replacements === 1 || input.replaceAll === true)
-                  ? fileDiff(target.resource, source, replaced)
-                  : undefined
-              // An edit that cannot apply has nothing to approve: report a policy denial, but never ask.
-              if (preview) yield* fileWrite.authorize(target, context, preview)
-              else
-                yield* permission.assertNotDenied(
-                  {
-                    action: "edit",
-                    resources: [target.resource],
-                    save: [FileAccess.always(target)],
-                    ...Permission.invocation(context),
-                  },
-                  { aliases: FileAccess.aliases([target]) },
-                )
-              if (replacements === 0) {
-                // The hint shows file contents, so only when reading this file is already allowed.
-                const readable = yield* permission.allows(
-                  {
-                    action: "read",
-                    resources: [target.resource],
-                    save: ["*"],
-                    ...Permission.invocation(context),
-                  },
-                  { aliases: FileAccess.aliases([target]) },
-                )
-                const hint = readable ? missHint(source, input.oldString, input.newString) : undefined
-                return yield* new ToolFailure({
-                  message: `Could not find oldString in ${input.path}. It must match exactly, including whitespace and indentation.${hint ? `\n\n${hint}` : ""}`,
-                })
-              }
-              if (replacements > 1 && input.replaceAll !== true) {
-                // Match snippets show file contents, so only when reading this file is already allowed.
-                const readable = yield* permission.allows(
-                  {
-                    action: "read",
-                    resources: [target.resource],
-                    save: ["*"],
-                    ...Permission.invocation(context),
-                  },
-                  { aliases: FileAccess.aliases([target]) },
-                )
-                const hint = readable ? matchHint(source, matches) : undefined
-                return yield* new ToolFailure({
-                  message: `Found ${replacements} matches for oldString in ${input.path}, but expected exactly one. Add more surrounding context to make oldString unique, or set replaceAll to true to replace every occurrence.${hint ? `\n\n${hint}` : ""}`,
-                })
-              }
-              if (replaced === source) {
-                return yield* new ToolFailure({
-                  message: endingsOnly
-                    ? `No changes to apply: ${input.path} already has those line endings.`
-                    : `No changes to apply: the edit leaves ${input.path} unchanged. Line endings follow the file; to change them, write \\r explicitly in oldString or newString.`,
-                })
-              }
-              const result = yield* fileWrite.commit(target, replaced)
-              const formatted =
-                result.formatted ?? (yield* FileMutation.readText(target.environment.files, target.absolute)).text
-              const diff =
-                preview && result.resource === target.resource && formatted === replaced
-                  ? preview
-                  : fileDiff(result.resource, source, formatted)
-              return {
-                output: `Edited ${result.resource} (${replacements} replacement${replacements === 1 ? "" : "s"})`,
-                metadata: { files: [diff] },
-              }
-            }).pipe(fileMutation.withLock([input.path]), Effect.mapError(toolFailure(`Unable to edit ${input.path}`)))
+              // Found once, so that a folder outside the project is asked about once.
+              let resolved: FileAccess.Target | undefined
+              return yield* fileMutation.change({
+                sessionID: context.sessionID,
+                targets: [input.path],
+                prepare: (changed) =>
+                  Effect.gen(function* () {
+                    const target = (resolved ??= yield* fileWrite.target(input.path, context, { compares: true }))
+                    const moved = changed ? `${input.path} changed in the meantime, so nothing was written. ` : ""
+                    const state = yield* FileMutation.look(target).pipe(
+                      Effect.catchTag("Environment.WrongKind", (error) =>
+                        error.actual === "directory"
+                          ? Effect.fail(new ToolFailure({ message: `Path is a directory, not a file: ${input.path}` }))
+                          : Effect.fail(new ToolFailure({ message: `Unable to edit ${input.path}`, error })),
+                      ),
+                    )
+                    if (state.bytes === undefined)
+                      return yield* new ToolFailure({ message: `${moved}File not found: ${input.path}` })
+                    if (!isUtf8(state.bytes))
+                      return yield* new ToolFailure({
+                        message: `Unable to edit ${input.path}: ${new FileMutation.InvalidUtf8Error({ path: target.absolute }).message}`,
+                      })
+                    const original = Bom.decodeBytes(state.bytes)
+                    const source = original.text
+                    // Strings that differ only in \r ask to change line endings themselves, so they apply to the exact
+                    // bytes. Every other edit matches the LF view Read shows the model and keeps the file's endings.
+                    const endingsOnly = input.oldString.replaceAll("\r", "") === input.newString.replaceAll("\r", "")
+                    const { matches, replace } = endingsOnly
+                      ? { matches: findOccurrences(source, input.oldString), replace: () => input.newString }
+                      : matchView(source, input.oldString, input.newString)
+                    const replacements = matches.length
+                    const selected = input.replaceAll === true ? matches : matches.slice(0, 1)
+                    const replaced = [
+                      ...selected.flatMap((match, index) => [
+                        source.slice(selected[index - 1]?.end ?? 0, match.start),
+                        replace(match),
+                      ]),
+                      source.slice(selected.at(-1)?.end ?? 0),
+                    ].join("")
+                    const preview =
+                      replacements > 0 && (replacements === 1 || input.replaceAll === true)
+                        ? fileDiff(target.resource, source, replaced)
+                        : undefined
+                    // An edit that cannot apply has nothing to approve: report a policy denial, but never ask.
+                    if (!preview)
+                      yield* permission.assertNotDenied(
+                        {
+                          action: "edit",
+                          resources: [target.resource],
+                          save: [FileAccess.always(target)],
+                          ...Permission.invocation(context),
+                        },
+                        { aliases: FileAccess.aliases([target]) },
+                      )
+                    if (replacements === 0) {
+                      // The hint shows file contents, so only when reading this file is already allowed.
+                      const readable = yield* access.readable([target], context)
+                      const hint = readable ? missHint(source, input.oldString, input.newString) : undefined
+                      return yield* new ToolFailure({
+                        message: `${moved}Could not find oldString in ${input.path}. It must match exactly, including whitespace and indentation.${hint ? `\n\n${hint}` : ""}`,
+                      })
+                    }
+                    if (replacements > 1 && input.replaceAll !== true) {
+                      // Match snippets show file contents, so only when reading this file is already allowed.
+                      const readable = yield* access.readable([target], context)
+                      const hint = readable ? matchHint(source, matches) : undefined
+                      return yield* new ToolFailure({
+                        message: `${moved}Found ${replacements} matches for oldString in ${input.path}, but expected exactly one. Add more surrounding context to make oldString unique, or set replaceAll to true to replace every occurrence.${hint ? `\n\n${hint}` : ""}`,
+                      })
+                    }
+                    return {
+                      files: [state],
+                      value: { target, state, source, endingsOnly, replacements, replaced, preview },
+                    }
+                  }),
+                approve: ({ target, preview }, asked) => fileWrite.authorize(target, context, preview, asked),
+                write: ({ target, state, source, endingsOnly, replacements, replaced, preview }) =>
+                  Effect.gen(function* () {
+                    if (replaced === source) {
+                      return yield* new ToolFailure({
+                        message: endingsOnly
+                          ? `No changes to apply: ${input.path} already has those line endings.`
+                          : `No changes to apply: the edit leaves ${input.path} unchanged. Line endings follow the file; to change them, write \\r explicitly in oldString or newString.`,
+                      })
+                    }
+                    const result = yield* fileWrite.commit(target, replaced)
+                    const formatted =
+                      result.formatted ?? (yield* FileMutation.readText(target.environment.files, target.absolute)).text
+                    FileWrite.wrote(
+                      context.sessionID,
+                      state,
+                      { text: result.formatted ?? replaced, bom: result.bom },
+                      false,
+                    )
+                    const diff =
+                      preview && result.resource === target.resource && formatted === replaced
+                        ? preview
+                        : fileDiff(result.resource, source, formatted)
+                    return {
+                      output: `Edited ${result.resource} (${replacements} replacement${replacements === 1 ? "" : "s"})`,
+                      metadata: { files: [diff] },
+                    }
+                  }),
+              })
+            }).pipe(Effect.mapError(toolFailure(`Unable to edit ${input.path}`)))
           },
         }),
       )

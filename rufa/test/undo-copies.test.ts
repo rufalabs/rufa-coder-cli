@@ -7,14 +7,15 @@ import { session } from "./undo-session"
 test("the copies for undo stay out of logs and of what the model sees, and uninstall removes them", async () => {
   await using box = await session(
     () => [
-      { name: "write", input: { path: ".env", content: "KEY=new" } },
+      // Only the name, so the model never sees the key.
+      { name: "edit", input: { path: ".env", oldString: "NAME=old", newString: "NAME=new" } },
       // Rufa Dev sends a description with most commands. The tool has none, and must run all the same.
       { name: "shell", input: { command: "echo RAN", description: "Say it" } },
     ],
     false,
   )
   const secret = "KEY=mock-old-secret"
-  await writeFile(path.join(box.project, ".env"), secret)
+  await writeFile(path.join(box.project, ".env"), `${secret}\n${"#\n".repeat(20)}NAME=old\n`)
   await box.undo(await box.run("change it"))
   await box.redo()
   const holds = Bun.spawnSync(["grep", "-rla", secret, box.home]).stdout.toString().trim().split("\n").toSorted()
