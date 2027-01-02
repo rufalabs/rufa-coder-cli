@@ -1,8 +1,11 @@
 /** What a question about a file says beyond the change: it changed meanwhile, and another session waits for an answer. */
-import { expect, test } from "bun:test"
+import { expect, setDefaultTimeout, test } from "bun:test"
 import type { PermissionRequest, SessionInfo } from "@rufa-coder/client"
+import { ANSWER_QUIET, ANSWER_REPEAT } from "../src/util/answer-guard"
 import { createAppFixture } from "./fixture/app"
 import { directory, json } from "./fixture/tui-client"
+// Each key waits by the clock, and a busy computer starts the first window slowly.
+setDefaultTimeout(30_000)
 
 const LINE = "Another session is waiting for your answer about this file."
 
@@ -66,9 +69,11 @@ test("says that another session waits, opens it there, and answers nothing by it
   const frame = await setup.waitForFrame((frame) => frame.includes(LINE))
   expect(frame).toContain("The file changed. NEW DIFFERENCE.")
   expect(frame).toContain("Allow once")
-  // The choices go round, so one step back from the first is the last.
-  setup.mockInput.pressArrow("left")
+  // It is the next one after Reject.
+  await Bun.sleep(ANSWER_QUIET + 50)
+  setup.mockInput.pressArrow("right")
   setup.mockInput.pressEnter()
+  await Bun.sleep(ANSWER_REPEAT + 50)
   await setup.waitForFrame((frame) => frame.includes("per_first.txt"))
   expect(replies).toEqual([])
   // Dismissing it there means "no" to that question only.
@@ -82,7 +87,9 @@ test("says nothing about a session that was answered in the meantime", async () 
   await using _ = setup
   await setup.flush()
   expect(setup.captureCharFrame()).not.toContain(LINE)
+  await Bun.sleep(ANSWER_QUIET + 50)
   setup.mockInput.pressEnter()
+  await Bun.sleep(ANSWER_REPEAT + 50)
   await setup.waitFor(() => replies.length === 1)
   expect(replies).toEqual([`${second.id} per_second`])
 })
@@ -111,8 +118,9 @@ test("a question about a command shows its whole text and its folder, and offers
   expect(frame).toContain("Allow once")
   expect(frame).toContain("Reject")
   expect(frame).not.toContain("Always")
-  // One step from the first choice is the last one.
+  await Bun.sleep(ANSWER_QUIET + 50)
   setup.mockInput.pressArrow("right")
   setup.mockInput.pressEnter()
+  await Bun.sleep(ANSWER_REPEAT + 50)
   await setup.waitFor(() => replies.length === 1)
 })

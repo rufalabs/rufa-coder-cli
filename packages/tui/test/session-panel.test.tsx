@@ -12,6 +12,7 @@ import type { Config } from "../src/config"
 import { createAppFixture } from "./fixture/app"
 import { directory, json } from "./fixture/tui-client"
 import { tmpdir } from "./fixture/fixture"
+import { ANSWER_QUIET, ANSWER_REPEAT } from "../src/util/answer-guard"
 
 test("/diff focuses the production session panel without sending typing to the prompt", async () => {
   await using state = await tmpdir()
@@ -449,7 +450,16 @@ test("Enter in the diff panel cannot approve a pending permission in either pres
 
   focus(setup, "left")
   await setup.waitFor(() => setup.renderer.currentFocusedRenderable !== panel)
+  // A key that is held down, here two at once, answers nothing.
   setup.mockInput.pressEnter()
+  setup.mockInput.pressEnter()
+  await Bun.sleep(ANSWER_REPEAT + 50)
+  await setup.flush()
+  expect(setup.requests.permission).toHaveLength(0)
+  await Bun.sleep(ANSWER_QUIET + 50)
+  setup.mockInput.pressTab()
+  setup.mockInput.pressEnter()
+  await Bun.sleep(ANSWER_REPEAT + 50)
   await setup.waitFor(() => setup.requests.permission.length === 1)
   expect(setup.requests.permission).toEqual([{ decision: "once" }])
 })

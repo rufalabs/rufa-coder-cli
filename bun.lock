@@ -22,7 +22,7 @@
     },
     "packages/ai": {
       "name": "@rufa-coder/ai",
-      "version": "1.0.2",
+      "version": "1.0.3",
       "dependencies": {
         "@aws-sdk/credential-providers": "3.1057.0",
         "@smithy/eventstream-codec": "4.2.14",
@@ -47,7 +47,7 @@
     },
     "packages/cli": {
       "name": "@rufa-coder/cli",
-      "version": "1.0.2",
+      "version": "1.0.3",
       "dependencies": {
         "@agentclientprotocol/sdk": "1.6.0",
         "@clack/core": "1.0.0-alpha.1",
@@ -103,7 +103,7 @@
     },
     "packages/client": {
       "name": "@rufa-coder/client",
-      "version": "1.0.2",
+      "version": "1.0.3",
       "dependencies": {
         "@rufa-coder/protocol": "workspace:*",
         "@rufa-coder/schema": "workspace:*",
@@ -129,7 +129,7 @@
     },
     "packages/codemode": {
       "name": "@rufa-coder/codemode",
-      "version": "1.0.2",
+      "version": "1.0.3",
       "dependencies": {
         "acorn": "8.15.0",
         "effect": "catalog:",
@@ -143,7 +143,7 @@
     },
     "packages/core": {
       "name": "@rufa-coder/core",
-      "version": "1.0.2",
+      "version": "1.0.3",
       "dependencies": {
         "@ai-sdk/provider": "3.0.19",
         "@effect/platform-node": "catalog:",
@@ -216,7 +216,7 @@
     },
     "packages/http-recorder": {
       "name": "@rufa-coder/http-recorder",
-      "version": "1.0.2",
+      "version": "1.0.3",
       "dependencies": {
         "@effect/platform-node-shared": "catalog:",
       },
@@ -235,7 +235,7 @@
     },
     "packages/httpapi-codegen": {
       "name": "@rufa-coder/httpapi-codegen",
-      "version": "1.0.2",
+      "version": "1.0.3",
       "dependencies": {
         "effect": "catalog:",
         "prettier": "3.6.2",
@@ -248,7 +248,7 @@
     },
     "packages/latex": {
       "name": "@rufa-coder/latex",
-      "version": "1.0.2",
+      "version": "1.0.3",
       "dependencies": {
         "@opentui/core": "catalog:",
         "@rufa-coder/plugin": "workspace:*",
@@ -262,7 +262,7 @@
     },
     "packages/merman": {
       "name": "@rufa-coder/merman",
-      "version": "1.0.2",
+      "version": "1.0.3",
       "dependencies": {
         "@opentui/core": "catalog:",
         "@rufa-coder/plugin": "workspace:*",
@@ -277,7 +277,7 @@
     },
     "packages/plugin": {
       "name": "@rufa-coder/plugin",
-      "version": "1.0.2",
+      "version": "1.0.3",
       "dependencies": {
         "@ai-sdk/provider": "3.0.19",
         "@rufa-coder/ai": "workspace:*",
@@ -313,7 +313,7 @@
     },
     "packages/plugin-browser": {
       "name": "@rufa-coder/plugin-browser",
-      "version": "1.0.2",
+      "version": "1.0.3",
       "dependencies": {
         "@rufa-coder/plugin": "workspace:*",
         "@rufa-coder/schema": "workspace:*",
@@ -329,7 +329,7 @@
     },
     "packages/protocol": {
       "name": "@rufa-coder/protocol",
-      "version": "1.0.2",
+      "version": "1.0.3",
       "dependencies": {
         "@rufa-coder/schema": "workspace:*",
         "effect": "catalog:",
@@ -344,7 +344,7 @@
     },
     "packages/schema": {
       "name": "@rufa-coder/schema",
-      "version": "1.0.2",
+      "version": "1.0.3",
       "dependencies": {
         "@standard-schema/spec": "catalog:",
         "effect": "catalog:",
@@ -358,7 +358,7 @@
     },
     "packages/server": {
       "name": "@rufa-coder/server",
-      "version": "1.0.2",
+      "version": "1.0.3",
       "dependencies": {
         "@effect/platform-node": "catalog:",
         "@effect/platform-node-shared": "catalog:",
@@ -381,7 +381,7 @@
     },
     "packages/simulation": {
       "name": "@rufa-coder/simulation",
-      "version": "1.0.2",
+      "version": "1.0.3",
       "dependencies": {
         "@opentui/core": "catalog:",
         "@rufa-coder/ai": "workspace:*",
@@ -401,7 +401,7 @@
     },
     "packages/theme": {
       "name": "@rufa-coder/theme",
-      "version": "1.0.2",
+      "version": "1.0.3",
       "dependencies": {
         "@opentui/core": "catalog:",
         "effect": "catalog:",
@@ -415,7 +415,7 @@
     },
     "packages/tui": {
       "name": "@rufa-coder/tui",
-      "version": "1.0.2",
+      "version": "1.0.3",
       "dependencies": {
         "@opentui/core": "catalog:",
         "@opentui/keymap": "catalog:",
@@ -447,7 +447,7 @@
     },
     "packages/util": {
       "name": "@rufa-coder/util",
-      "version": "1.0.2",
+      "version": "1.0.3",
       "dependencies": {
         "@effect/platform-node": "catalog:",
         "@effect/platform-node-shared": "catalog:",

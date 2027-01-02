@@ -17,6 +17,7 @@ import { emptyThemeSource } from "../../fixture/fixture"
 import { createApi, createEventStream, createFetch, json } from "../../fixture/tui-client"
 import { TestTuiContexts } from "../../fixture/tui-environment"
 import { createTuiResolvedConfig } from "../../fixture/tui-runtime"
+import { ANSWER_QUIET, ANSWER_REPEAT } from "../../../src/util/answer-guard"
 
 const main = "/tmp/rufa-coder/main"
 const clone = "/tmp/rufa-coder/other-clone"
@@ -180,7 +181,14 @@ test("choosing a directory recovers the session when its location is unavailable
   const fixture = await renderMove({ directory: clone, unavailable: "location", showMissingLocation: true })
   try {
     await fixture.app.waitForFrame((frame) => frame.includes("Session location unavailable"))
+    // An Enter right after the question appeared opens nothing.
     fixture.app.mockInput.pressEnter()
+    await Bun.sleep(ANSWER_REPEAT + 50)
+    await fixture.app.flush()
+    expect(fixture.app.captureCharFrame()).not.toContain("Worktrees")
+    await Bun.sleep(ANSWER_QUIET + 50)
+    fixture.app.mockInput.pressEnter()
+    await Bun.sleep(ANSWER_REPEAT + 50)
     await fixture.app.waitForFrame((frame) => frame.includes("Worktrees") && frame.includes(linked))
     await fixture.app.waitFor(() => fixture.app.renderer.currentFocusedEditor instanceof InputRenderable)
     await fixture.app.mockInput.typeText("linked")
@@ -200,7 +208,14 @@ test("creating a worktree recovers the session without reading its removed locat
   const fixture = await renderMove({ directory: clone, unavailable: "location", showMissingLocation: true })
   try {
     await fixture.app.waitForFrame((frame) => frame.includes("Session location unavailable"))
+    // An Enter right after the question appeared opens nothing.
     fixture.app.mockInput.pressEnter()
+    await Bun.sleep(ANSWER_REPEAT + 50)
+    await fixture.app.flush()
+    expect(fixture.app.captureCharFrame()).not.toContain("Worktrees")
+    await Bun.sleep(ANSWER_QUIET + 50)
+    fixture.app.mockInput.pressEnter()
+    await Bun.sleep(ANSWER_REPEAT + 50)
     await fixture.app.waitForFrame((frame) => frame.includes("Worktrees") && frame.includes(linked))
     fixture.app.mockInput.pressKey("a", { ctrl: true })
     await fixture.app.waitForFrame((frame) => frame.includes("Name worktree"))
@@ -227,7 +242,14 @@ test("failed recovery does not navigate away from the session", async () => {
   })
   try {
     await fixture.app.waitForFrame((frame) => frame.includes("Session location unavailable"))
+    // An Enter right after the question appeared opens nothing.
     fixture.app.mockInput.pressEnter()
+    await Bun.sleep(ANSWER_REPEAT + 50)
+    await fixture.app.flush()
+    expect(fixture.app.captureCharFrame()).not.toContain("Worktrees")
+    await Bun.sleep(ANSWER_QUIET + 50)
+    fixture.app.mockInput.pressEnter()
+    await Bun.sleep(ANSWER_REPEAT + 50)
     await fixture.app.waitForFrame((frame) => frame.includes("Worktrees") && frame.includes(linked))
     await fixture.app.waitFor(() => fixture.app.renderer.currentFocusedEditor instanceof InputRenderable)
     await fixture.app.mockInput.typeText("linked")

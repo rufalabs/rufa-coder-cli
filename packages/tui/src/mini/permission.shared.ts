@@ -27,7 +27,7 @@ export function createPermissionBodyState(
     requestID: request.id,
     sessionID: request.sessionID,
     stage: "permission",
-    selected: "once",
+    selected: "reject",
     message: "",
     submitting: false,
   }
@@ -35,11 +35,12 @@ export function createPermissionBodyState(
 
 export function permissionOptions(stage: PermissionStage): PermissionOption[] {
   if (stage === "permission") {
-    return ["once", "always", "reject"]
+    // The first one is marked. What allows the most is the farthest from it.
+    return ["reject", "once", "always"]
   }
 
   if (stage === "always") {
-    return ["confirm", "cancel"]
+    return ["cancel", "confirm"]
   }
 
   return []
@@ -100,7 +101,8 @@ export function permissionShift(
   }
 
   const idx = Math.max(0, list.indexOf(state.selected))
-  const selected = list[(idx + dir + list.length) % list.length]
+  // It stops at both ends, so that no key leads from the first choice to the last.
+  const selected = list[Math.min(Math.max(idx + dir, 0), list.length - 1)]
   return {
     ...state,
     selected,
@@ -125,7 +127,7 @@ export function permissionRun(state: PermissionBodyState, requestID: string, opt
         state: {
           ...state,
           stage: "always",
-          selected: "confirm",
+          selected: "cancel",
         },
       }
     }
@@ -155,7 +157,7 @@ export function permissionRun(state: PermissionBodyState, requestID: string, opt
       state: {
         ...state,
         stage: "permission",
-        selected: "always",
+        selected: "reject",
       },
     }
   }
@@ -187,7 +189,7 @@ export function permissionEscape(state: PermissionBodyState): PermissionBodyStat
     return {
       ...state,
       stage: "permission",
-      selected: "always",
+      selected: "reject",
     }
   }
 
